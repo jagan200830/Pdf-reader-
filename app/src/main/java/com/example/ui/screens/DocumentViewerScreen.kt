@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Description
@@ -54,6 +57,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -96,6 +100,10 @@ import com.example.model.PptPresentation
 import com.example.model.TextDocument
 import com.example.model.WordDocument
 import com.example.model.WordElement
+import com.example.ui.components.ExcelWorkbookEditor
+import com.example.ui.components.PptPresentationEditor
+import com.example.ui.components.TextDocumentEditor
+import com.example.ui.components.WordDocumentEditor
 import com.example.ui.theme.ColorExcel
 import com.example.ui.theme.ColorPdf
 import com.example.ui.theme.ColorPpt
@@ -108,13 +116,17 @@ import com.example.ui.theme.VioletSecondary
 import com.example.viewmodel.DocMasterViewModel
 import java.io.File
 
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.runtime.mutableFloatStateOf
+import com.example.ui.theme.CosmicSunsetAmber
+
 @Composable
 fun DocumentViewerScreen(
     documentItem: DocumentItem?,
     viewModel: DocMasterViewModel,
     onBack: () -> Unit
 ) {
-    BackHandler { onBack() }
     val context = LocalContext.current
 
     val item = documentItem ?: viewModel.viewingDoc.collectAsState().value
@@ -122,10 +134,22 @@ fun DocumentViewerScreen(
     val wordDoc by viewModel.viewingWord.collectAsState()
     val pptDoc by viewModel.viewingPpt.collectAsState()
     val textDoc by viewModel.viewingText.collectAsState()
+    val bookmarkedKeys by viewModel.bookmarkedKeys.collectAsState()
+    val isResolvingFile by viewModel.isResolvingViewerFile.collectAsState()
+    val viewerError by viewModel.viewerErrorMessage.collectAsState()
 
-    var isFullscreen by remember { mutableStateOf(true) }
+    var isFullscreen by remember(item?.id) { mutableStateOf(false) }
+    var isEditing by remember(item?.id) { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf("") }
+
+    BackHandler {
+        if (isEditing) {
+            isEditing = false
+        } else {
+            onBack()
+        }
+    }
 
     val allDocs by viewModel.allDeviceDocuments.collectAsState()
     val pickerLauncher = rememberLauncherForActivityResult(
@@ -285,8 +309,34 @@ fun DocumentViewerScreen(
         return
     }
 
-    val file = item.tempFilePath?.let { File(it) }
-    val ext = file?.extension?.lowercase() ?: "pdf"
+    val file = remember(item.tempFilePath) { item.tempFilePath?.let { File(it) } }
+    val ext = remember(item.name, item.mimeType, item.tempFilePath) {
+        val fromName = item.name.substringAfterLast('.', "").lowercase()
+        if (fromName in setOf("pdf", "docx", "doc", "rtf", "xlsx", "xls", "xlsm", "csv", "tsv", "pptx", "ppt", "txt", "md", "json", "log", "xml", "jpg", "jpeg", "png", "webp")) {
+            fromName
+        } else {
+            FileUtils.extensionFromMimeType(item.mimeType) ?: fromName.ifBlank { "pdf" }
+        }
+    }
+
+    val isExcelExt = ext in listOf("xlsx", "xls", "xlsm", "csv", "tsv")
+    val isWordExt = ext in listOf("docx", "doc", "rtf")
+    val isPptExt = ext in listOf("pptx", "ppt")
+    val isImageExt = ext in listOf("jpg", "jpeg", "png", "webp")
+    val isEditableFormat = isExcelExt || isWordExt || isPptExt || (ext != "pdf" && !isImageExt)
+    val canStartEdit = when {
+        isExcelExt -> excelDoc != null
+        isWordExt -> wordDoc != null
+        isPptExt -> pptDoc != null
+        ext != "pdf" && !isImageExt -> textDoc != null
+        else -> false
+    }
+
+    LaunchedEffect(item.id, canStartEdit) {
+        if (canStartEdit && viewModel.consumeOpenEditorOnStart()) {
+            isEditing = true
+        }
+    }
 
     // Rename Dialog
     if (showRenameDialog && file != null) {
@@ -349,9 +399,72 @@ fun DocumentViewerScreen(
         )
     }
 
+    // Full-screen in-app Editor mode (Word / PowerPoint / Excel / Text)
+    if (isEditing) {
+        when {
+            isWordExt && wordDoc != null -> {
+                WordDocumentEditor(
+                    doc = wordDoc!!,
+                    onSave = { updatedDoc ->
+                        viewModel.saveEditedWord(updatedDoc, file) { saved ->
+                            isEditing = false
+                            val msg = if (saved != null) "Saved ${saved.name}" else "Failed to save Word document"
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onCancel = { isEditing = false }
+                )
+                return
+            }
+            isPptExt && pptDoc != null -> {
+                PptPresentationEditor(
+                    ppt = pptDoc!!,
+                    onSave = { updatedPpt ->
+                        viewModel.saveEditedPpt(updatedPpt, file) { saved ->
+                            isEditing = false
+                            val msg = if (saved != null) "Saved ${saved.name}" else "Failed to save presentation"
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onCancel = { isEditing = false }
+                )
+                return
+            }
+            isExcelExt && excelDoc != null -> {
+                ExcelWorkbookEditor(
+                    workbook = excelDoc!!,
+                    onSave = { updatedWorkbook ->
+                        viewModel.saveEditedExcel(updatedWorkbook, file) { saved ->
+                            isEditing = false
+                            val msg = if (saved != null) "Saved ${saved.name}" else "Failed to save spreadsheet"
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onCancel = { isEditing = false }
+                )
+                return
+            }
+            textDoc != null -> {
+                TextDocumentEditor(
+                    textDoc = textDoc!!,
+                    onSave = { newText ->
+                        viewModel.saveEditedText(newText, file, item.name) { saved ->
+                            isEditing = false
+                            val msg = if (saved != null) "Saved ${saved.name}" else "Failed to save file"
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onCancel = { isEditing = false }
+                )
+                return
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .navigationBarsPadding()
             .testTag("document_viewer_screen")
     ) {
         // Top Toolbar
@@ -361,16 +474,14 @@ fun DocumentViewerScreen(
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack, modifier = Modifier.testTag("viewer_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = item.name,
@@ -386,15 +497,14 @@ fun DocumentViewerScreen(
                                     showRenameDialog = true
                                 },
                                 modifier = Modifier
-                                    .size(28.dp)
-                                    .padding(start = 4.dp)
+                                    .size(32.dp)
                                     .testTag("viewer_rename_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Edit,
                                     contentDescription = "Rename file",
                                     tint = IndigoPrimary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
@@ -406,7 +516,59 @@ fun DocumentViewerScreen(
                     )
                 }
 
+                if (isEditableFormat && canStartEdit) {
+                    Button(
+                        onClick = { isEditing = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = when {
+                                isWordExt -> ColorWord
+                                isPptExt -> ColorPpt
+                                isExcelExt -> ColorExcel
+                                else -> IndigoPrimary
+                            }
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("viewer_edit_button")
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Edit", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                val isPinned = bookmarkedKeys.contains(viewModel.bookmarkKey(item)) || bookmarkedKeys.contains(item.name)
+                IconButton(
+                    onClick = { viewModel.toggleBookmark(item) },
+                    modifier = Modifier.testTag("viewer_bookmark_button")
+                ) {
+                    Icon(
+                        imageVector = if (isPinned) Icons.Default.Star else Icons.Default.StarBorder,
+                        contentDescription = if (isPinned) "Remove bookmark" else "Bookmark document",
+                        tint = if (isPinned) CosmicSunsetAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 if (file != null && file.exists()) {
+                    IconButton(
+                        onClick = {
+                            if (!FileUtils.openFileExternal(context, file, item.mimeType)) {
+                                Toast.makeText(
+                                    context,
+                                    "No external app found to open .${ext.uppercase()}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier.testTag("viewer_open_with_button")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Open with external app",
+                            tint = IndigoPrimary
+                        )
+                    }
+
                     IconButton(
                         onClick = { FileUtils.shareFile(context, file, item.mimeType) },
                         modifier = Modifier.testTag("viewer_share_button")
@@ -429,8 +591,32 @@ fun DocumentViewerScreen(
 
         // Body Content based on document extension
         Box(modifier = Modifier.fillMaxSize()) {
-            when (ext) {
-                "pdf" -> {
+            when {
+                isResolvingFile -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = IndigoPrimary)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text("Preparing preview...")
+                        }
+                    }
+                }
+                viewerError != null -> {
+                    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = viewerError!!,
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(onClick = onBack) {
+                                Text("Go Back")
+                            }
+                        }
+                    }
+                }
+                ext == "pdf" -> {
                     if (file != null && file.exists()) {
                         PdfViewerComponent(
                             file = file,
@@ -443,7 +629,7 @@ fun DocumentViewerScreen(
                         }
                     }
                 }
-                "jpg", "jpeg", "png", "webp" -> {
+                isImageExt -> {
                     if (file != null && file.exists()) {
                         ImageViewerComponent(
                             file = file,
@@ -456,12 +642,13 @@ fun DocumentViewerScreen(
                         }
                     }
                 }
-                "xlsx", "xls", "csv" -> {
+                isExcelExt -> {
                     if (excelDoc != null) {
                         ExcelDocumentView(
                             workbook = excelDoc!!,
                             isFullscreen = isFullscreen,
                             onToggleFullscreen = { isFullscreen = !isFullscreen },
+                            onEdit = { isEditing = true },
                             onExportPdf = {
                                 val out = File(context.cacheDir, "${item.nameWithoutExtension()}.pdf")
                                 excelDoc!!.sheets.firstOrNull()?.let { sheet ->
@@ -473,16 +660,21 @@ fun DocumentViewerScreen(
                         )
                     } else {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Loading spreadsheet rows...")
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = ColorExcel)
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text("Loading spreadsheet...")
+                            }
                         }
                     }
                 }
-                "docx", "doc" -> {
+                isWordExt -> {
                     if (wordDoc != null) {
                         WordDocumentView(
                             doc = wordDoc!!,
                             isFullscreen = isFullscreen,
                             onToggleFullscreen = { isFullscreen = !isFullscreen },
+                            onEdit = { isEditing = true },
                             onExportPdf = {
                                 val out = File(context.cacheDir, "${item.nameWithoutExtension()}.pdf")
                                 if (OfficeEngine.exportWordToPdf(wordDoc!!, out)) {
@@ -492,16 +684,21 @@ fun DocumentViewerScreen(
                         )
                     } else {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Loading Word document...")
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = ColorWord)
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text("Loading Word document...")
+                            }
                         }
                     }
                 }
-                "pptx", "ppt" -> {
+                isPptExt -> {
                     if (pptDoc != null) {
                         PptDocumentView(
                             ppt = pptDoc!!,
                             isFullscreen = isFullscreen,
                             onToggleFullscreen = { isFullscreen = !isFullscreen },
+                            onEdit = { isEditing = true },
                             onExportPdf = {
                                 val out = File(context.cacheDir, "${item.nameWithoutExtension()}.pdf")
                                 if (OfficeEngine.exportPptToPdf(pptDoc!!, out)) {
@@ -511,7 +708,11 @@ fun DocumentViewerScreen(
                         )
                     } else {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Loading presentation slides...")
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = ColorPpt)
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text("Loading presentation slides...")
+                            }
                         }
                     }
                 }
@@ -521,18 +722,23 @@ fun DocumentViewerScreen(
                         TextDocumentView(
                             textDoc = textDoc!!,
                             isFullscreen = isFullscreen,
-                            onToggleFullscreen = { isFullscreen = !isFullscreen }
+                            onToggleFullscreen = { isFullscreen = !isFullscreen },
+                            onEdit = { isEditing = true }
                         )
                     } else {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Loading text...")
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = IndigoPrimary)
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text("Loading document...")
+                            }
                         }
                     }
                 }
             }
 
             // Floating 'Download to Device' button using MediaStore API
-            if (!isFullscreen && file != null && file.exists()) {
+            if (!isFullscreen && !isEditing && file != null && file.exists()) {
                 ExtendedFloatingActionButton(
                     onClick = {
                         val uri = FileUtils.saveFileToDownloads(context, file, item.mimeType)
@@ -543,7 +749,7 @@ fun DocumentViewerScreen(
                         }
                     },
                     icon = { Icon(Icons.Default.Download, contentDescription = null) },
-                    text = { Text("Download to Device", fontWeight = FontWeight.Bold) },
+                    text = { Text("Download", fontWeight = FontWeight.Bold) },
                     containerColor = IndigoPrimary,
                     contentColor = Color.White,
                     modifier = Modifier
@@ -556,20 +762,23 @@ fun DocumentViewerScreen(
     }
 }
 
-private fun DocumentItem.nameWithoutExtension(): String {
-    return name.substringBeforeLast(".")
-}
-
 @Composable
 fun ExcelDocumentView(
     workbook: ExcelWorkbook,
     isFullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
+    onEdit: () -> Unit,
     onExportPdf: () -> Unit
 ) {
-    var selectedSheetIdx by remember { mutableIntStateOf(0) }
+    var selectedSheetIdx by remember(workbook) { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
-    val currentSheet = workbook.sheets.getOrNull(selectedSheetIdx) ?: workbook.sheets.first()
+    val currentSheet = workbook.sheets.getOrNull(selectedSheetIdx) ?: workbook.sheets.firstOrNull()
+    if (currentSheet == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Empty spreadsheet")
+        }
+        return
+    }
 
     val filteredRows = if (searchQuery.isBlank()) currentSheet.rows else {
         currentSheet.rows.filter { row ->
@@ -577,16 +786,17 @@ fun ExcelDocumentView(
         }
     }
 
+    val tableWidth = (currentSheet.headers.size * 150).dp.coerceAtLeast(360.dp)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .clickable { onToggleFullscreen() }
     ) {
         if (!isFullscreen) {
             // Sheet Tabs
             if (workbook.sheets.size > 1) {
                 ScrollableTabRow(
-                    selectedTabIndex = selectedSheetIdx,
+                    selectedTabIndex = selectedSheetIdx.coerceIn(0, workbook.sheets.lastIndex),
                     edgePadding = 16.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -600,12 +810,13 @@ fun ExcelDocumentView(
                 }
             }
 
-            // Search & Export Bar
+            // Search & Actions Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedTextField(
                     value = searchQuery,
@@ -617,16 +828,25 @@ fun ExcelDocumentView(
                     singleLine = true
                 )
 
-                Spacer(modifier = Modifier.width(10.dp))
+                OutlinedButton(
+                    onClick = onEdit,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp), tint = ColorExcel)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Edit", fontSize = 12.sp, color = ColorExcel, fontWeight = FontWeight.Bold)
+                }
 
                 Button(
                     onClick = onExportPdf,
                     colors = ButtonDefaults.buttonColors(containerColor = ColorExcel),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                     Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Export PDF", fontSize = 12.sp)
+                    Text("PDF", fontSize = 12.sp)
                 }
             }
         }
@@ -636,18 +856,20 @@ fun ExcelDocumentView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = if (isFullscreen) 0.dp else 16.dp)
+                .padding(horizontal = if (isFullscreen) 0.dp else 12.dp)
                 .horizontalScroll(rememberScrollState())
+                .clickable { onToggleFullscreen() }
         ) {
             LazyColumn(
-                modifier = Modifier.width(800.dp)
+                modifier = Modifier.width(tableWidth),
+                contentPadding = PaddingValues(bottom = 84.dp)
             ) {
                 // Headers Row
                 item {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(ColorExcel.copy(alpha = 0.15f))
+                            .background(ColorExcel.copy(alpha = 0.18f))
                             .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                             .padding(vertical = 10.dp)
                     ) {
@@ -655,7 +877,7 @@ fun ExcelDocumentView(
                             Text(
                                 text = header,
                                 modifier = Modifier
-                                    .width(160.dp)
+                                    .width(150.dp)
                                     .padding(horizontal = 8.dp),
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 maxLines = 1,
@@ -671,18 +893,18 @@ fun ExcelDocumentView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(if (index % 2 == 0) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
-                            .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-                            .padding(vertical = 8.dp)
+                            .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            .padding(vertical = 9.dp)
                     ) {
                         for (colIdx in currentSheet.headers.indices) {
                             val cellText = if (colIdx in row.indices) row[colIdx] else ""
                             Text(
                                 text = cellText,
                                 modifier = Modifier
-                                    .width(160.dp)
+                                    .width(150.dp)
                                     .padding(horizontal = 8.dp),
                                 style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -698,35 +920,60 @@ fun WordDocumentView(
     doc: WordDocument,
     isFullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
+    onEdit: () -> Unit,
     onExportPdf: () -> Unit
 ) {
+    var fontScale by remember { mutableFloatStateOf(1f) }
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable { onToggleFullscreen() }
+        modifier = Modifier.fillMaxSize()
     ) {
         if (!isFullscreen) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "Document View",
+                    text = "Document",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
 
+                TextButton(
+                    onClick = { fontScale = (fontScale - 0.1f).coerceAtLeast(0.8f) },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    Text("A-", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+                TextButton(
+                    onClick = { fontScale = (fontScale + 0.1f).coerceAtMost(1.6f) },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    Text("A+", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
+
+                OutlinedButton(
+                    onClick = onEdit,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp), tint = ColorWord)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Edit", fontSize = 12.sp, color = ColorWord, fontWeight = FontWeight.Bold)
+                }
+
                 Button(
                     onClick = onExportPdf,
                     colors = ButtonDefaults.buttonColors(containerColor = ColorWord),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                 ) {
-                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Export PDF", fontSize = 12.sp)
+                    Text("PDF", fontSize = 12.sp)
                 }
             }
         }
@@ -736,7 +983,8 @@ fun WordDocumentView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(if (isFullscreen) 0.dp else 16.dp),
+                .padding(if (isFullscreen) 0.dp else 16.dp)
+                .clickable { onToggleFullscreen() },
             shape = if (isFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = if (isFullscreen) 0.dp else 2.dp)
@@ -745,30 +993,101 @@ fun WordDocumentView(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(if (isFullscreen) 12.dp else 20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 84.dp)
             ) {
                 items(doc.elements) { element ->
                     when (element) {
                         is WordElement.Paragraph -> {
-                            if (element.isHeading) {
-                                Text(
-                                    text = element.text,
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        color = ColorWord
+                            when {
+                                element.isHeading -> {
+                                    Text(
+                                        text = element.text,
+                                        style = MaterialTheme.typography.titleLarge.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = (20f * fontScale).sp,
+                                            color = ColorWord
+                                        )
                                     )
-                                )
-                            } else {
-                                Text(
-                                    text = element.text,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    lineHeight = 22.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                }
+                                element.isBullet -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            text = "•",
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = (14f * fontScale).sp
+                                            ),
+                                            color = ColorWord,
+                                            modifier = Modifier.padding(end = 8.dp)
+                                        )
+                                        Text(
+                                            text = element.text,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = (14f * fontScale).sp),
+                                            lineHeight = (22f * fontScale).sp,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    Text(
+                                        text = element.text,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = (14f * fontScale).sp),
+                                        lineHeight = (22f * fontScale).sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
                         }
                         is WordElement.Table -> {
-                            // Render table
+                            val cols = element.headers.size.coerceAtLeast(1)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .border(1.dp, ColorWord.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .background(ColorWord.copy(alpha = 0.16f))
+                                        .padding(vertical = 8.dp)
+                                ) {
+                                    element.headers.forEach { header ->
+                                        Text(
+                                            text = header,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = ColorWord,
+                                            modifier = Modifier
+                                                .width(130.dp)
+                                                .padding(horizontal = 8.dp)
+                                        )
+                                    }
+                                }
+                                element.rows.forEachIndexed { rIdx, row ->
+                                    Row(
+                                        modifier = Modifier
+                                            .background(
+                                                if (rIdx % 2 == 0) Color.Transparent
+                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                                            )
+                                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                            .padding(vertical = 7.dp)
+                                    ) {
+                                        for (c in 0 until cols) {
+                                            Text(
+                                                text = row.getOrElse(c) { "" },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                modifier = Modifier
+                                                    .width(130.dp)
+                                                    .padding(horizontal = 8.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -782,10 +1101,12 @@ fun PptDocumentView(
     ppt: PptPresentation,
     isFullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
+    onEdit: () -> Unit,
     onExportPdf: () -> Unit
 ) {
-    var currentSlideIdx by remember { mutableIntStateOf(0) }
-    val currentSlide = ppt.slides.getOrNull(currentSlideIdx) ?: ppt.slides.first()
+    var currentSlideIdx by remember(ppt) { mutableIntStateOf(0) }
+    val safeIdx = currentSlideIdx.coerceIn(0, (ppt.slides.size - 1).coerceAtLeast(0))
+    val currentSlide = ppt.slides.getOrNull(safeIdx) ?: return
 
     Column(
         modifier = Modifier
@@ -797,7 +1118,8 @@ fun PptDocumentView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = "Slide ${currentSlide.slideNumber} of ${ppt.slides.size}",
@@ -805,14 +1127,25 @@ fun PptDocumentView(
                     modifier = Modifier.weight(1f)
                 )
 
+                OutlinedButton(
+                    onClick = onEdit,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp), tint = ColorPpt)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Edit Slides", fontSize = 12.sp, color = ColorPpt, fontWeight = FontWeight.Bold)
+                }
+
                 Button(
                     onClick = onExportPdf,
                     colors = ButtonDefaults.buttonColors(containerColor = ColorPpt),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Export PDF", fontSize = 12.sp)
+                    Text("PDF", fontSize = 12.sp)
                 }
             }
         }
@@ -823,13 +1156,13 @@ fun PptDocumentView(
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(if (isFullscreen) 0.dp else 16.dp)
-                .pointerInput(Unit) {
+                .pointerInput(ppt, safeIdx, isFullscreen) {
                     detectTapGestures(
                         onTap = { offset ->
-                            if (isFullscreen && ppt.slides.size > 1 && offset.x < 150f && currentSlideIdx > 0) {
-                                currentSlideIdx--
-                            } else if (isFullscreen && ppt.slides.size > 1 && offset.x > 850f && currentSlideIdx < ppt.slides.size - 1) {
-                                currentSlideIdx++
+                            if (isFullscreen && ppt.slides.size > 1 && offset.x < size.width * 0.25f && safeIdx > 0) {
+                                currentSlideIdx = safeIdx - 1
+                            } else if (isFullscreen && ppt.slides.size > 1 && offset.x > size.width * 0.75f && safeIdx < ppt.slides.size - 1) {
+                                currentSlideIdx = safeIdx + 1
                             } else {
                                 onToggleFullscreen()
                             }
@@ -841,7 +1174,7 @@ fun PptDocumentView(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (isFullscreen) Modifier.fillMaxSize() else Modifier.height(340.dp)),
+                    .then(if (isFullscreen) Modifier.fillMaxSize() else Modifier.height(360.dp)),
                 shape = if (isFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 elevation = CardDefaults.cardElevation(defaultElevation = if (isFullscreen) 0.dp else 8.dp)
@@ -872,10 +1205,11 @@ fun PptDocumentView(
                         currentSlide.contentLines.forEach { line ->
                             Row(
                                 modifier = Modifier.padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.Top
                             ) {
                                 Box(
                                     modifier = Modifier
+                                        .padding(top = 8.dp)
                                         .size(8.dp)
                                         .clip(CircleShape)
                                         .background(ColorPpt)
@@ -898,26 +1232,26 @@ fun PptDocumentView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 80.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
-                    onClick = { if (currentSlideIdx > 0) currentSlideIdx-- },
-                    enabled = currentSlideIdx > 0
+                    onClick = { if (safeIdx > 0) currentSlideIdx = safeIdx - 1 },
+                    enabled = safeIdx > 0
                 ) {
                     Icon(Icons.Default.ChevronLeft, contentDescription = null)
                     Text("Previous")
                 }
 
                 Text(
-                    "${currentSlideIdx + 1} / ${ppt.slides.size}",
+                    "${safeIdx + 1} / ${ppt.slides.size}",
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                 )
 
                 OutlinedButton(
-                    onClick = { if (currentSlideIdx < ppt.slides.size - 1) currentSlideIdx++ },
-                    enabled = currentSlideIdx < ppt.slides.size - 1
+                    onClick = { if (safeIdx < ppt.slides.size - 1) currentSlideIdx = safeIdx + 1 },
+                    enabled = safeIdx < ppt.slides.size - 1
                 ) {
                     Text("Next")
                     Icon(Icons.Default.ChevronRight, contentDescription = null)
@@ -931,35 +1265,53 @@ fun PptDocumentView(
 fun TextDocumentView(
     textDoc: TextDocument,
     isFullscreen: Boolean,
-    onToggleFullscreen: () -> Unit
+    onToggleFullscreen: () -> Unit,
+    onEdit: () -> Unit
 ) {
+    var fontScale by remember { mutableFloatStateOf(1f) }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .clickable { onToggleFullscreen() }
     ) {
-        // Stats bar
         if (!isFullscreen) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Lines: ${textDoc.lineCount}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                    Text("Words: ${textDoc.wordCount}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                    Text("Characters: ${textDoc.charCount}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    Text("${textDoc.lineCount}L • ${textDoc.wordCount}W", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.weight(1f))
+                    TextButton(
+                        onClick = { fontScale = (fontScale - 0.1f).coerceAtLeast(0.8f) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) { Text("A-", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                    TextButton(
+                        onClick = { fontScale = (fontScale + 0.1f).coerceAtMost(1.6f) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) { Text("A+", fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                    OutlinedButton(
+                        onClick = onEdit,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Edit", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
 
-        // Code / Text Viewer with Line Numbers
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(if (isFullscreen) 8.dp else 12.dp)
+                .padding(if (isFullscreen) 8.dp else 12.dp),
+            contentPadding = PaddingValues(bottom = 84.dp)
         ) {
             itemsIndexed(textDoc.lines) { index, line ->
                 Row(modifier = Modifier.fillMaxWidth()) {
@@ -967,7 +1319,7 @@ fun TextDocumentView(
                         text = "${index + 1}".padStart(4, ' '),
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
+                        fontSize = (12f * fontScale).sp,
                         modifier = Modifier.width(36.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -975,7 +1327,7 @@ fun TextDocumentView(
                         text = line,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp
+                        fontSize = (12f * fontScale).sp
                     )
                 }
             }

@@ -33,6 +33,134 @@ object PdfEngine {
         }
     }
 
+    class PdfSession(file: File) : java.io.Closeable {
+        private val lock = Any()
+        private var pfd: ParcelFileDescriptor? = null
+        private var renderer: PdfRenderer? = null
+
+        val pageCount: Int
+        val pageRatios: List<Float>
+        val isReady: Boolean
+        val errorMessage: String?
+
+        init {
+            var openedPfd: ParcelFileDescriptor? = null
+            var openedRenderer: PdfRenderer? = null
+            var count = 1
+            var ratios: List<Float> = listOf(0.707f)
+            var ready = false
+            var errMsg: String? = null
+            try {
+                if (!file.exists() || file.length() == 0L) {
+                    errMsg = "PDF file is empty or could not be found."
+                } else {
+                    val header = ByteArray(24)
+                    val read = file.inputStream().use { it.read(header) }
+                    val prefix = if (read > 0) String(header, 0, read, Charsets.US_ASCII) else ""
+                    if (prefix.startsWith("DOCMASTER_SECURED_V1")) {
+                        errMsg = "This PDF is password-protected. Use the Unlock PDF tool first."
+                    } else {
+                        openedPfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                        openedRenderer = PdfRenderer(openedPfd)
+                        count = openedRenderer.pageCount.coerceAtLeast(1)
+                        val list = ArrayList<Float>(openedRenderer.pageCount)
+                        for (i in 0 until openedRenderer.pageCount) {
+                            val page = openedRenderer.openPage(i)
+                            val w = page.width.coerceAtLeast(1)
+                            val h = page.height.coerceAtLeast(1)
+                            list.add(w.toFloat() / h.toFloat())
+                            page.close()
+                        }
+                        if (list.isNotEmpty()) ratios = list
+                        ready = openedRenderer.pageCount > 0
+                        if (!ready) {
+                            errMsg = "This PDF contains no renderable pages."
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                errMsg = when (e) {
+                    is SecurityException -> "This PDF is password-protected and cannot be previewed directly."
+                    else -> "Unable to open this PDF (${e.localizedMessage ?: "invalid or unsupported format"})."
+                }
+                try { openedRenderer?.close() } catch (_: Exception) {}
+                try { openedPfd?.close() } catch (_: Exception) {}
+                openedPfd = null
+                openedRenderer = null
+            }
+            pfd = openedPfd
+            renderer = openedRenderer
+            pageCount = count
+            pageRatios = ratios
+            isReady = ready
+            errorMessage = errMsg
+        }
+
+        fun renderPage(pageIndex: Int, maxDimPx: Int): Bitmap? {
+            synchronized(lock) {
+                val r = renderer ?: return null
+                if (pageIndex !in 0 until r.pageCount) return null
+                var page: PdfRenderer.Page? = null
+                return try {
+                    page = r.openPage(pageIndex)
+                    val pw = page.width.coerceAtLeast(1)
+                    val ph = page.height.coerceAtLeast(1)
+                    val longest = maxOf(pw, ph)
+                    val scale = (maxDimPx.toFloat() / longest.toFloat()).coerceIn(0.15f, 2.5f)
+                    val width = (pw * scale).toInt().coerceAtLeast(1)
+                    val height = (ph * scale).toInt().coerceAtLeast(1)
+                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(bitmap)
+                    canvas.drawColor(Color.WHITE)
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    bitmap
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    null
+                } finally {
+                    try { page?.close() } catch (_: Exception) {}
+                }
+            }
+        }
+
+        override fun close() {
+            synchronized(lock) {
+                try { renderer?.close() } catch (_: Exception) {}
+                try { pfd?.close() } catch (_: Exception) {}
+                renderer = null
+                pfd = null
+            }
+        }
+    }
+
+    fun openSession(file: File): PdfSession = PdfSession(file)
+
+    fun getPdfPageAspectRatios(file: File): List<Float> {
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+        return try {
+            pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(pfd)
+            val ratios = ArrayList<Float>(renderer.pageCount)
+            for (i in 0 until renderer.pageCount) {
+                val page = renderer.openPage(i)
+                val w = page.width.coerceAtLeast(1)
+                val h = page.height.coerceAtLeast(1)
+                ratios.add(w.toFloat() / h.toFloat())
+                page.close()
+            }
+            ratios
+        } catch (e: Exception) {
+            e.printStackTrace()
+            emptyList()
+        } finally {
+            try { renderer?.close() } catch (_: Exception) {}
+            try { pfd?.close() } catch (_: Exception) {}
+        }
+    }
+
+    @Synchronized
     fun renderPdfPageToBitmap(file: File, pageIndex: Int, scale: Float = 2.0f): Bitmap? {
         var pfd: ParcelFileDescriptor? = null
         var renderer: PdfRenderer? = null
@@ -42,8 +170,8 @@ object PdfEngine {
             renderer = PdfRenderer(pfd)
             if (pageIndex in 0 until renderer.pageCount) {
                 page = renderer.openPage(pageIndex)
-                val width = (page.width * scale).toInt()
-                val height = (page.height * scale).toInt()
+                val width = (page.width * scale).toInt().coerceAtLeast(1)
+                val height = (page.height * scale).toInt().coerceAtLeast(1)
                 val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bitmap)
                 canvas.drawColor(Color.WHITE)
@@ -88,30 +216,79 @@ object PdfEngine {
         return bitmaps
     }
 
+    internal fun computeBorderlessPageSize(bitmapWidth: Int, bitmapHeight: Int, maxPageDim: Float = 1600f): Pair<Int, Int> {
+        val w = bitmapWidth.coerceAtLeast(1)
+        val h = bitmapHeight.coerceAtLeast(1)
+        val scale = if (w > maxPageDim || h > maxPageDim) {
+            minOf(maxPageDim / w.toFloat(), maxPageDim / h.toFloat())
+        } else {
+            1f
+        }
+        val pageW = (w * scale).toInt().coerceAtLeast(1)
+        val pageH = (h * scale).toInt().coerceAtLeast(1)
+        return pageW to pageH
+    }
+
+    fun decodeSampledBitmapWithExif(file: File, maxDim: Int = 2000): Bitmap? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+        val raw = if (options.outWidth > 0 && options.outHeight > 0) {
+            var sampleSize = 1
+            while (options.outWidth / sampleSize > maxDim || options.outHeight / sampleSize > maxDim) {
+                sampleSize *= 2
+            }
+            val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            BitmapFactory.decodeFile(file.absolutePath, decodeOptions)
+        } else {
+            BitmapFactory.decodeFile(file.absolutePath)
+        } ?: return null
+
+        val orientation = try {
+            android.media.ExifInterface(file.absolutePath).getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL
+            )
+        } catch (_: Exception) {
+            android.media.ExifInterface.ORIENTATION_NORMAL
+        }
+
+        val matrix = Matrix()
+        when (orientation) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            else -> return raw
+        }
+
+        return try {
+            val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+            if (rotated != raw) raw.recycle()
+            rotated
+        } catch (_: Exception) {
+            raw
+        }
+    }
+
     fun imagesToPdf(imageFiles: List<File>, outputFile: File): Boolean {
         val document = PdfDocument()
         try {
-            for ((index, file) in imageFiles.withIndex()) {
-                val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: continue
-                val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH, A4_HEIGHT, index + 1).create()
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            var pageIndex = 1
+            for (file in imageFiles) {
+                val bitmap = decodeSampledBitmapWithExif(file) ?: continue
+                // Preserve exact image aspect ratio edge-to-edge with ZERO white borders or margins
+                val (pageW, pageH) = computeBorderlessPageSize(bitmap.width, bitmap.height)
+
+                val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, pageIndex++).create()
                 val page = document.startPage(pageInfo)
-                val canvas = page.canvas
-                canvas.drawColor(Color.WHITE)
-
-                val scale = minOf(
-                    (A4_WIDTH - 40f) / bitmap.width.toFloat(),
-                    (A4_HEIGHT - 40f) / bitmap.height.toFloat()
-                )
-                val destWidth = bitmap.width * scale
-                val destHeight = bitmap.height * scale
-                val left = (A4_WIDTH - destWidth) / 2f
-                val top = (A4_HEIGHT - destHeight) / 2f
-
-                val destRect = RectF(left, top, left + destWidth, top + destHeight)
-                canvas.drawBitmap(bitmap, null, destRect, null)
+                val destRect = RectF(0f, 0f, pageW.toFloat(), pageH.toFloat())
+                page.canvas.drawBitmap(bitmap, null, destRect, paint)
                 document.finishPage(page)
                 bitmap.recycle()
             }
+            if (pageIndex == 1) return false
             FileOutputStream(outputFile).use { out ->
                 document.writeTo(out)
             }

@@ -26,42 +26,35 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material.icons.filled.History
-import com.example.data.local.ProcessedFileEntity
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.TableChart
-import androidx.compose.material.icons.filled.Transform
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -71,8 +64,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -83,20 +77,19 @@ import com.example.engine.FileUtils
 import com.example.model.DocTool
 import com.example.model.DocumentItem
 import com.example.model.ToolId
+import com.example.ui.components.DeviceDocumentCard
 import com.example.ui.theme.ColorExcel
 import com.example.ui.theme.ColorPdf
 import com.example.ui.theme.ColorPpt
 import com.example.ui.theme.ColorWord
 import com.example.ui.theme.CosmicNeonCyan
-import com.example.ui.theme.CosmicNeonMagenta
 import com.example.ui.theme.CosmicNeonPurple
-import com.example.ui.theme.CosmicTextMuted
-import com.example.ui.theme.CosmicTextPrimary
-import com.example.ui.theme.CosmicTextSecondary
 import com.example.ui.theme.IndigoPrimary
 import com.example.viewmodel.DocMasterViewModel
+import com.example.viewmodel.SortOrder
 import java.io.File
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AllDocumentsScreen(
     viewModel: DocMasterViewModel,
@@ -105,15 +98,24 @@ fun AllDocumentsScreen(
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardBg = if (isDark) Color(0x35190C3D) else MaterialTheme.colorScheme.surface
+    val cardBorder = if (isDark) Color(0x28E9D5FF) else MaterialTheme.colorScheme.outlineVariant
 
     val allDocs by viewModel.allDeviceDocuments.collectAsState()
     val isLoading by viewModel.isLoadingDocuments.collectAsState()
-    val recentFiles by viewModel.recentFiles.collectAsState()
+    val sortOrder by viewModel.sortOrder.collectAsState()
+    val bookmarkedKeys by viewModel.bookmarkedKeys.collectAsState()
+    val localDocsDir = remember(context) { File(context.filesDir, "device_documents").absolutePath }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var showCreateSheet by remember { mutableStateOf(false) }
+    var newDocTitleInput by remember { mutableStateOf("") }
+    var docToRename by remember { mutableStateOf<DocumentItem?>(null) }
+    var renameInput by remember { mutableStateOf("") }
 
-    // Launcher for selecting any file from device storage
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
@@ -125,31 +127,181 @@ fun AllDocumentsScreen(
         }
     }
 
-    // Recent document names set for fast filter lookup
-    val recentFileNames = remember(recentFiles) { recentFiles.map { it.fileName }.toSet() }
+    val formatCounts = remember(allDocs) {
+        val pdf = allDocs.count { it.name.substringAfterLast('.', "").lowercase() == "pdf" }
+        val word = allDocs.count { it.name.substringAfterLast('.', "").lowercase() in listOf("docx", "doc", "rtf") }
+        val excel = allDocs.count { it.name.substringAfterLast('.', "").lowercase() in listOf("xlsx", "xls", "xlsm", "csv", "tsv") }
+        val ppt = allDocs.count { it.name.substringAfterLast('.', "").lowercase() in listOf("pptx", "ppt") }
+        val txt = allDocs.count { it.name.substringAfterLast('.', "").lowercase() in listOf("txt", "md", "json", "log", "xml") }
+        mapOf(
+            "All" to allDocs.size,
+            "PDF" to pdf,
+            "Word" to word,
+            "Excel" to excel,
+            "PPT" to ppt,
+            "TXT" to txt
+        )
+    }
 
-    // Filter documents by format, recent access, and search query
-    val filteredDocs = allDocs.filter { doc ->
-        val ext = doc.name.substringAfterLast(".", "").lowercase()
-        val matchesCategory = when (selectedFilter) {
-            "Recent" -> recentFileNames.contains(doc.name)
-            "PDF" -> ext == "pdf"
-            "PPTX" -> ext in listOf("pptx", "ppt")
-            "Word" -> ext in listOf("docx", "doc")
-            "Excel" -> ext in listOf("xlsx", "xls", "csv")
-            "Text" -> ext in listOf("txt", "md", "json", "log", "xml")
-            else -> true
-        }
-
+    val filteredAndSortedDocs = remember(allDocs, selectedFilter, searchQuery, sortOrder) {
         val cleanQuery = searchQuery.trim()
-        val matchesSearch = if (cleanQuery.isBlank()) {
-            true
-        } else {
-            doc.name.contains(cleanQuery, ignoreCase = true) ||
-            ext.contains(cleanQuery, ignoreCase = true)
+        val filtered = allDocs.filter { doc ->
+            val ext = doc.name.substringAfterLast(".", "").lowercase()
+            val matchesCategory = when (selectedFilter) {
+                "PDF" -> ext == "pdf"
+                "Word" -> ext in listOf("docx", "doc", "rtf")
+                "Excel" -> ext in listOf("xlsx", "xls", "xlsm", "csv", "tsv")
+                "PPT" -> ext in listOf("pptx", "ppt")
+                "TXT" -> ext in listOf("txt", "md", "json", "log", "xml")
+                else -> true
+            }
+            val matchesSearch = cleanQuery.isBlank() ||
+                doc.name.contains(cleanQuery, ignoreCase = true) ||
+                ext.contains(cleanQuery, ignoreCase = true)
+            matchesCategory && matchesSearch
         }
+        when (sortOrder) {
+            SortOrder.DATE_DESC -> filtered.sortedByDescending { it.dateModified }
+            SortOrder.NAME_ASC -> filtered.sortedBy { it.name.lowercase() }
+            SortOrder.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
+            SortOrder.TYPE_ASC -> filtered.sortedBy { it.name.substringAfterLast('.', "").lowercase() }
+        }
+    }
 
-        matchesCategory && matchesSearch
+    // Rename Dialog
+    if (docToRename != null) {
+        val targetDoc = docToRename!!
+        val targetFile = targetDoc.tempFilePath?.let { File(it) }
+        val ext = targetDoc.name.substringAfterLast('.', "")
+        AlertDialog(
+            onDismissRequest = { docToRename = null },
+            title = { Text("Rename Document", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    singleLine = true,
+                    label = { Text("Filename") },
+                    trailingIcon = {
+                        if (ext.isNotEmpty()) {
+                            Text(".$ext", modifier = Modifier.padding(end = 10.dp), fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (targetFile != null && targetFile.exists() && renameInput.isNotBlank()) {
+                            val renamed = viewModel.renameOutputFile(targetFile, renameInput)
+                            if (renamed != null) {
+                                Toast.makeText(context, "Renamed to ${renamed.name}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        docToRename = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                ) {
+                    Text("Save", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { docToRename = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Create / Open Modal Bottom Sheet
+    if (showCreateSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showCreateSheet = false }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "Create New Document or Browse",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = newDocTitleInput,
+                    onValueChange = { newDocTitleInput = it },
+                    label = { Text("Optional Document Name") },
+                    placeholder = { Text("e.g. Project_Notes") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("new_doc_title_input")
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+
+                val createOptions = listOf(
+                    Triple("docx", "New Word Document (.docx)", ColorWord),
+                    Triple("pptx", "New PowerPoint Deck (.pptx)", ColorPpt),
+                    Triple("xlsx", "New Excel Spreadsheet (.xlsx)", ColorExcel),
+                    Triple("txt", "New Text Note (.txt)", CosmicNeonPurple)
+                )
+                createOptions.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        pair.forEach { (ext, title, color) ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = color.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, color.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        val titleCopy = newDocTitleInput
+                                        newDocTitleInput = ""
+                                        showCreateSheet = false
+                                        viewModel.createNewDocument(ext, titleCopy)
+                                    }
+                                    .testTag("create_new_$ext")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = color,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = {
+                        showCreateSheet = false
+                        filePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("sheet_browse_device_button")
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Browse Mobile Storage", fontWeight = FontWeight.Bold)
+                }
+                Spacer(modifier = Modifier.height(22.dp))
+            }
+        }
     }
 
     Box(
@@ -158,415 +310,202 @@ fun AllDocumentsScreen(
             .testTag("all_documents_screen")
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("all_documents_list"),
             contentPadding = PaddingValues(bottom = 96.dp)
         ) {
-            // Header
+            // Search + Refresh + Browse Header Row
             item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("all_docs_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = CosmicTextPrimary
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "All Documents",
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 20.sp
-                                ),
-                                color = CosmicTextPrimary
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0x3538BDF8),
-                                border = BorderStroke(0.8.dp, Color(0x5538BDF8))
-                            ) {
-                                Text(
-                                    text = "${allDocs.size} Files",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = CosmicNeonCyan,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = "View PDFs, PPTXs, Word & Excel without converting",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CosmicTextSecondary
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { viewModel.loadAllDocuments() },
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(Color(0x20FFFFFF))
-                            .testTag("refresh_device_docs_button")
-                    ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = CosmicNeonPurple
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Refresh files",
-                                tint = CosmicNeonPurple,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Quick Import Card
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0x35190C3D)),
-                    border = BorderStroke(
-                        1.dp,
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color(0x45A855F7),
-                                Color(0x45EC4899),
-                                Color(0x3538BDF8)
-                            )
-                        )
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(CosmicNeonPurple, CosmicNeonMagenta)
-                                    )
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FolderOpen,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(14.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Open Any Document",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = CosmicTextPrimary
-                            )
-                            Text(
-                                text = "Browse storage for any PDF, presentation, or office sheet",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = CosmicTextSecondary
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(10.dp))
-
-                        Button(
-                            onClick = {
-                                filePickerLauncher.launch(
-                                    arrayOf(
-                                        "application/pdf",
-                                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                                        "application/vnd.ms-powerpoint",
-                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                        "application/msword",
-                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                        "application/vnd.ms-excel",
-                                        "text/*",
-                                        "*/*"
-                                    )
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("browse_device_storage_button")
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Browse", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        }
-                    }
-                }
-            }
-
-            // Recently Accessed Section
-            if (recentFiles.isNotEmpty()) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.History,
-                                contentDescription = null,
-                                tint = CosmicNeonCyan,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Recently Accessed",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = CosmicTextPrimary
-                            )
-                            Spacer(modifier = Modifier.weight(1f))
-                            Text(
-                                text = "${recentFiles.size} items",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = CosmicTextMuted
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            for (item in recentFiles.take(8)) {
-                                val ext = item.fileType.lowercase()
-                                val chipColor = when (ext) {
-                                    "pdf" -> ColorPdf
-                                    "pptx", "ppt" -> ColorPpt
-                                    "docx", "doc" -> ColorWord
-                                    "xlsx", "xls", "csv" -> ColorExcel
-                                    else -> CosmicNeonCyan
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = Color(0x35190C3D),
-                                    border = BorderStroke(1.dp, chipColor.copy(alpha = 0.35f)),
-                                    modifier = Modifier.clickable {
-                                        val file = File(item.filePath)
-                                        if (file.exists()) {
-                                            onViewDocument(
-                                                DocumentItem(
-                                                    name = item.fileName,
-                                                    uri = Uri.fromFile(file),
-                                                    sizeBytes = item.processedSizeBytes,
-                                                    mimeType = item.mimeType,
-                                                    tempFilePath = item.filePath
-                                                )
-                                            )
-                                        } else {
-                                            Toast.makeText(context, "Opening ${item.fileName}", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(chipColor.copy(alpha = 0.2f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = when (ext) {
-                                                    "pdf" -> Icons.Default.PictureAsPdf
-                                                    "csv", "xlsx", "xls" -> Icons.Default.TableChart
-                                                    else -> Icons.Default.Description
-                                                },
-                                                contentDescription = null,
-                                                tint = chipColor,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Column {
-                                            Text(
-                                                text = item.fileName,
-                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = CosmicTextPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(item.timestamp)),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = CosmicTextMuted
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Search Bar
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
                             .testTag("all_docs_search_input"),
                         placeholder = {
                             Text(
-                                "Search documents by name or format (e.g. pptx, pdf)...",
-                                color = CosmicTextMuted
+                                "Search PDF, Word, Excel, PPT...",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingIcon = {
-                            Icon(Icons.Default.Search, contentDescription = null, tint = CosmicNeonPurple)
+                            Icon(Icons.Default.Search, contentDescription = null, tint = IndigoPrimary)
                         },
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
                                 IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(
-                                        Icons.Default.Clear,
-                                        contentDescription = "Clear search",
-                                        tint = CosmicTextSecondary
-                                    )
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear search")
                                 }
                             }
                         },
                         shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = Color(0x351F104D),
-                            unfocusedContainerColor = Color(0x281B0E3D),
-                            focusedBorderColor = CosmicNeonPurple,
-                            unfocusedBorderColor = Color(0x35E9D5FF),
-                            focusedTextColor = CosmicTextPrimary,
-                            unfocusedTextColor = CosmicTextPrimary,
-                            cursorColor = CosmicNeonPurple
+                            focusedContainerColor = cardBg,
+                            unfocusedContainerColor = cardBg,
+                            focusedBorderColor = IndigoPrimary,
+                            unfocusedBorderColor = cardBorder,
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                         ),
                         singleLine = true
                     )
-                }
-            }
 
-            // Format Filter Pills
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val filters = listOf(
-                        "All" to Color.White,
-                        "Recent" to CosmicNeonCyan,
-                        "PDF" to ColorPdf,
-                        "PPTX" to ColorPpt,
-                        "Word" to ColorWord,
-                        "Excel" to ColorExcel,
-                        "Text" to CosmicNeonPurple
-                    )
-                    for ((filterName, accent) in filters) {
-                        val isSelected = selectedFilter == filterName
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { selectedFilter = filterName },
-                            label = { Text(filterName, fontWeight = FontWeight.SemiBold, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = accent.copy(alpha = 0.25f),
-                                selectedLabelColor = if (filterName == "All") Color.White else accent,
-                                containerColor = Color(0x18FFFFFF),
-                                labelColor = CosmicTextSecondary
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = isSelected,
-                                borderColor = if (isSelected) accent else Color(0x22FFFFFF),
-                                selectedBorderColor = accent,
-                                borderWidth = 1.dp,
-                                selectedBorderWidth = 1.2.dp
-                            ),
-                            shape = RoundedCornerShape(12.dp)
-                        )
+                    Surface(
+                        shape = CircleShape,
+                        color = cardBg,
+                        border = BorderStroke(1.dp, cardBorder)
+                    ) {
+                        IconButton(
+                            onClick = { viewModel.loadAllDocuments() },
+                            modifier = Modifier.size(48.dp).testTag("refresh_device_docs_button")
+                        ) {
+                            if (isLoading) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh files", tint = IndigoPrimary)
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = IndigoPrimary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, IndigoPrimary.copy(alpha = 0.35f))
+                    ) {
+                        IconButton(
+                            onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                            modifier = Modifier.size(48.dp).testTag("browse_device_storage_button")
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Browse Storage", tint = IndigoPrimary)
+                        }
                     }
                 }
             }
 
-            // Document Count Indicator
+            // Color-Coded Format Summary Grid (All, PDF, Word, Excel, PPT, TXT)
+            item(key = "format_tiles", contentType = "format_tiles") {
+                val tiles = remember(isDark) {
+                    listOf(
+                        Triple("All", if (isDark) CosmicNeonCyan else IndigoPrimary, Icons.Default.FolderOpen),
+                        Triple("PDF", ColorPdf, Icons.Default.PictureAsPdf),
+                        Triple("Word", ColorWord, Icons.Default.Description),
+                        Triple("Excel", ColorExcel, Icons.Default.TableChart),
+                        Triple("PPT", ColorPpt, Icons.Default.Slideshow),
+                        Triple("TXT", CosmicNeonPurple, Icons.Default.Description)
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    tiles.chunked(3).forEach { rowTiles ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowTiles.forEach { (category, accent, icon) ->
+                                val isSelected = selectedFilter == category
+                                val count = formatCounts[category] ?: 0
+                                FormatCategoryTile(
+                                    label = category,
+                                    count = count,
+                                    accent = accent,
+                                    icon = icon,
+                                    isSelected = isSelected,
+                                    isDark = isDark,
+                                    onClick = { selectedFilter = category },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Count + Sort Row
             item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                        .padding(horizontal = 18.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "DOCUMENTS (${filteredDocs.size})",
+                        text = "${selectedFilter.uppercase()} FILES (${filteredAndSortedDocs.size})",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp
+                            letterSpacing = 0.8.sp
                         ),
-                        color = CosmicTextMuted
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.weight(1f))
-                    Text(
-                        text = "Tap to open full-screen",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CosmicNeonCyan
-                    )
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = cardBg,
+                            border = BorderStroke(1.dp, cardBorder),
+                            modifier = Modifier
+                                .clickable { showSortMenu = true }
+                                .testTag("sort_order_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Sort,
+                                    contentDescription = "Sort files",
+                                    tint = IndigoPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = sortOrder.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        if (showSortMenu) {
+                            DropdownMenu(
+                                expanded = true,
+                                onDismissRequest = { showSortMenu = false }
+                            ) {
+                                SortOrder.entries.forEach { order ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = order.label,
+                                                fontWeight = if (order == sortOrder) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (order == sortOrder) IndigoPrimary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        onClick = {
+                                            viewModel.setSortOrder(order)
+                                            showSortMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            // Document Cards List
-            if (filteredDocs.isEmpty()) {
+            // Document List
+            if (filteredAndSortedDocs.isEmpty()) {
                 item {
                     Box(
                         modifier = Modifier
@@ -577,42 +516,75 @@ fun AllDocumentsScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(
                                 modifier = Modifier
-                                    .size(72.dp)
+                                    .size(70.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0x25A855F7)),
+                                    .background(IndigoPrimary.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Description,
-                                    contentDescription = null,
-                                    tint = CosmicNeonPurple,
-                                    modifier = Modifier.size(36.dp)
-                                )
+                                Icon(Icons.Default.Description, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(34.dp))
                             }
-                            Spacer(modifier = Modifier.height(14.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = if (searchQuery.isNotEmpty()) "No documents matching \"$searchQuery\"" else "No documents found",
+                                text = if (searchQuery.isNotEmpty()) "No files matching \"$searchQuery\"" else "No $selectedFilter files yet",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = CosmicTextPrimary
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Use Browse button to open any document from storage.",
+                                text = "Tap + New / Open below to create a document or browse phone storage.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = CosmicTextSecondary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 }
             } else {
-                items(filteredDocs, key = { it.id }) { doc ->
+                items(
+                    items = filteredAndSortedDocs,
+                    key = { it.id },
+                    contentType = { "doc_card" }
+                ) { doc ->
+                    val key = remember(doc) { viewModel.bookmarkKey(doc) }
+                    val isPinned = bookmarkedKeys.contains(key) || bookmarkedKeys.contains(doc.name)
+                    val canDelete = doc.tempFilePath?.startsWith(localDocsDir) == true
+
                     DeviceDocumentCard(
                         doc = doc,
-                        onOpen = {
-                            onViewDocument(doc)
+                        isBookmarked = isPinned,
+                        canDelete = canDelete,
+                        onOpen = { onViewDocument(doc) },
+                        onEdit = {
+                            viewModel.openDocumentInEditor(doc)
+                        },
+                        onToggleBookmark = { viewModel.toggleBookmark(doc) },
+                        onRename = {
+                            val file = doc.tempFilePath?.let { File(it) }
+                            if (file != null && file.exists()) {
+                                docToRename = doc
+                                renameInput = doc.nameWithoutExtension()
+                            } else {
+                                Toast.makeText(context, "Open file first to rename", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onOpenWith = {
+                            val file = doc.tempFilePath?.let { File(it) }
+                            if (file != null && file.exists()) {
+                                if (!FileUtils.openFileExternal(context, file, doc.mimeType)) {
+                                    Toast.makeText(context, "No external app found", Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                onViewDocument(doc)
+                            }
+                        },
+                        onShare = {
+                            val file = doc.tempFilePath?.let { File(it) }
+                            if (file != null && file.exists()) {
+                                FileUtils.shareFile(context, file, doc.mimeType)
+                            } else {
+                                Toast.makeText(context, "Open file first to share", Toast.LENGTH_SHORT).show()
+                            }
                         },
                         onProcessWithTools = {
-                            // Pick appropriate tool
                             val ext = doc.name.substringAfterLast(".", "").lowercase()
                             val tool = when (ext) {
                                 "pdf" -> DocTool.ALL_TOOLS.find { it.id == ToolId.COMPRESS_PDF }
@@ -628,39 +600,21 @@ fun AllDocumentsScreen(
                                 onViewDocument(doc)
                             }
                         },
-                        onShare = {
-                            val file = doc.tempFilePath?.let { File(it) }
-                            if (file != null && file.exists()) {
-                                FileUtils.shareFile(context, file, doc.mimeType)
-                            } else {
-                                Toast.makeText(context, "Ready to view in full-screen", Toast.LENGTH_SHORT).show()
-                            }
+                        onDelete = {
+                            viewModel.deleteDeviceDocument(doc)
+                            Toast.makeText(context, "Deleted ${doc.name}", Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
             }
         }
 
-        // Floating Action Button to pick any document
+        // FAB to Create New Office Document or Browse Device
         ExtendedFloatingActionButton(
-            onClick = {
-                filePickerLauncher.launch(
-                    arrayOf(
-                        "application/pdf",
-                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                        "application/vnd.ms-powerpoint",
-                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        "application/msword",
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        "application/vnd.ms-excel",
-                        "text/*",
-                        "*/*"
-                    )
-                )
-            },
+            onClick = { showCreateSheet = true },
             icon = { Icon(Icons.Default.Add, contentDescription = null, tint = Color.White) },
-            text = { Text("Open Document", fontWeight = FontWeight.Bold, color = Color.White) },
-            containerColor = CosmicNeonPurple,
+            text = { Text("New / Open", fontWeight = FontWeight.Bold, color = Color.White) },
+            containerColor = IndigoPrimary,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp)
@@ -670,169 +624,60 @@ fun AllDocumentsScreen(
 }
 
 @Composable
-fun DeviceDocumentCard(
-    doc: DocumentItem,
-    onOpen: () -> Unit,
-    onProcessWithTools: () -> Unit,
-    onShare: () -> Unit
+private fun FormatCategoryTile(
+    label: String,
+    count: Int,
+    accent: Color,
+    icon: ImageVector,
+    isSelected: Boolean,
+    isDark: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val ext = doc.name.substringAfterLast(".", "").lowercase()
-    val (typeColor, formatLabel, iconVector) = when (ext) {
-        "pdf" -> Triple(ColorPdf, "PDF Document", Icons.Default.PictureAsPdf)
-        "pptx", "ppt" -> Triple(ColorPpt, "PowerPoint Slide Deck", Icons.Default.Description)
-        "docx", "doc" -> Triple(ColorWord, "Word Document", Icons.Default.Description)
-        "xlsx", "xls", "csv" -> Triple(ColorExcel, "Excel Spreadsheet", Icons.Default.TableChart)
-        else -> Triple(CosmicNeonPurple, "Text Document", Icons.Default.Description)
+    val container = when {
+        isSelected -> accent.copy(alpha = if (isDark) 0.28f else 0.16f)
+        isDark -> Color(0x30190C3D)
+        else -> MaterialTheme.colorScheme.surface
     }
+    val border = if (isSelected) accent else if (isDark) Color(0x22FFFFFF) else MaterialTheme.colorScheme.outlineVariant
 
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clickable { onOpen() }
-            .testTag("device_doc_card_${doc.name}"),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0x35190C3D)),
-        border = BorderStroke(1.dp, Color(0x25E9D5FF)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        modifier = modifier
+            .clickable { onClick() }
+            .testTag("format_tile_${label.lowercase()}"),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = container),
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, border),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark || isSelected) 0.dp else 1.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(accent.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
             ) {
-                // Format Icon Badge
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(typeColor.copy(alpha = 0.18f))
-                        .border(1.dp, typeColor.copy(alpha = 0.35f), RoundedCornerShape(13.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = iconVector,
-                        contentDescription = null,
-                        tint = typeColor,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = doc.name,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        ),
-                        color = CosmicTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = typeColor.copy(alpha = 0.15f)
-                        ) {
-                            Text(
-                                text = formatLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp
-                                ),
-                                color = typeColor,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-
-                        if (doc.sizeBytes > 0) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "•  ${FileUtils.formatFileSize(doc.sizeBytes)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = CosmicTextSecondary,
-                                fontSize = 11.sp
-                            )
-                        }
-
-                        if (doc.pageCount > 1) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "•  ${doc.pageCount} ${if (ext in listOf("pptx", "ppt")) "slides" else "pages"}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = CosmicTextSecondary,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-                }
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Action row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onOpen,
-                    colors = ButtonDefaults.buttonColors(containerColor = typeColor.copy(alpha = 0.22f)),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Fullscreen,
-                        contentDescription = null,
-                        tint = typeColor,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "View Fullscreen",
-                        fontWeight = FontWeight.Bold,
-                        color = typeColor,
-                        fontSize = 12.sp
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onProcessWithTools,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CosmicNeonPurple),
-                    border = BorderStroke(1.dp, Color(0x35A855F7)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Transform,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Tools", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                IconButton(
-                    onClick = onShare,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x18FFFFFF))
-                ) {
-                    Icon(
-                        Icons.Default.Share,
-                        contentDescription = "Share",
-                        tint = CosmicTextSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = 12.sp),
+                    color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+                Text(
+                    text = "$count",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

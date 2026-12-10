@@ -63,7 +63,8 @@ object SampleDocGenerator {
                         sizeBytes = pptxFile.length(),
                         mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                         pageCount = 4,
-                        tempFilePath = pptxFile.absolutePath
+                        tempFilePath = pptxFile.absolutePath,
+                        dateModified = pptxFile.lastModified()
                     )
                 )
             }
@@ -71,75 +72,73 @@ object SampleDocGenerator {
             e.printStackTrace()
         }
 
-        // 2. Multi-Page PDF Document (.pdf)
+        // 2. Multi-Page PDF Document (.pdf) with exact computed xref & stream lengths
         val pdfFile = File(docsDir, "DocMaster_System_Manual.pdf")
-        if (!pdfFile.exists() || pdfFile.length() < 100) {
+        val needsRegen = !pdfFile.exists() || pdfFile.length() < 100 || try {
+            !pdfFile.readText(Charsets.ISO_8859_1).contains("% DocMaster PDF v3")
+        } catch (_: Exception) {
+            true
+        }
+        if (needsRegen) {
             try {
-                val pdfContent = """%PDF-1.4
-1 0 obj
-<< /Type /Catalog /Pages 2 0 R >>
-endobj
-2 0 obj
-<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
-endobj
-3 0 obj
-<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> >>
-endobj
-4 0 obj
-<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>
-endobj
-5 0 obj
-<< /Length 260 >>
-stream
-BT
-/F1 22 Tf
-50 780 Td
-(DocMaster Workstation Manual) Tj
-/F1 12 Tf
-0 -36 Td
-(1. Full-Screen Document Viewing: Open PDF, PPTX, Word and Excel files.) Tj
-0 -26 Td
-(2. Privacy & On-Device Security: 100% private processing on CPU/GPU.) Tj
-0 -26 Td
-(3. High-Speed Conversion: Local native transformations without cloud servers.) Tj
-ET
-endstream
-endobj
-6 0 obj
-<< /Length 240 >>
-stream
-BT
-/F1 22 Tf
-50 780 Td
-(DocMaster Security & Architecture) Tj
-/F1 12 Tf
-0 -36 Td
-(Zero external network requirements. Files are processed entirely local.) Tj
-0 -26 Td
-(All temporary input files are automatically wiped after conversion.) Tj
-ET
-endstream
-endobj
-7 0 obj
-<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
-endobj
-xref
-0 8
-0000000000 65535 f 
-0000000009 00000 n 
-0000000058 00000 n 
-0000000115 00000 n 
-0000000230 00000 n 
-0000000345 00000 n 
-0000000657 00000 n 
-0000000949 00000 n 
-trailer
-<< /Size 8 /Root 1 0 R >>
-startxref
-1016
-%%EOF
-"""
-                pdfFile.writeText(pdfContent)
+                val stream1 = buildString {
+                    append("BT\n")
+                    append("/F1 22 Tf\n")
+                    append("50 780 Td\n")
+                    append("(DocMaster Workstation Manual) Tj\n")
+                    append("/F1 12 Tf\n")
+                    append("0 -36 Td\n")
+                    append("(1. Vertical PDF Reading: Smooth scroll through multi-page PDF documents.) Tj\n")
+                    append("0 -26 Td\n")
+                    append("(2. Privacy & On-Device Security: 100% private processing on CPU/GPU.) Tj\n")
+                    append("0 -26 Td\n")
+                    append("(3. High-Speed Conversion: Local native transformations without cloud servers.) Tj\n")
+                    append("ET\n")
+                }
+                val stream2 = buildString {
+                    append("BT\n")
+                    append("/F1 22 Tf\n")
+                    append("50 780 Td\n")
+                    append("(DocMaster Security & Architecture) Tj\n")
+                    append("/F1 12 Tf\n")
+                    append("0 -36 Td\n")
+                    append("(Zero external network requirements. Files are processed entirely local.) Tj\n")
+                    append("0 -26 Td\n")
+                    append("(All temporary input files are automatically wiped after conversion.) Tj\n")
+                    append("ET\n")
+                }
+
+                val objs = listOf(
+                    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+                    "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n",
+                    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> >>\nendobj\n",
+                    "4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>\nendobj\n",
+                    "5 0 obj\n<< /Length ${stream1.toByteArray(Charsets.ISO_8859_1).size} >>\nstream\n${stream1}endstream\nendobj\n",
+                    "6 0 obj\n<< /Length ${stream2.toByteArray(Charsets.ISO_8859_1).size} >>\nstream\n${stream2}endstream\nendobj\n",
+                    "7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n"
+                )
+
+                val sb = StringBuilder()
+                sb.append("%PDF-1.4\n% DocMaster PDF v3\n")
+                val offsets = ArrayList<Int>(objs.size)
+                for (obj in objs) {
+                    offsets.add(sb.toString().toByteArray(Charsets.ISO_8859_1).size)
+                    sb.append(obj)
+                }
+                val xrefStart = sb.toString().toByteArray(Charsets.ISO_8859_1).size
+                sb.append("xref\n")
+                sb.append("0 ${objs.size + 1}\n")
+                sb.append("0000000000 65535 f \n")
+                for (offset in offsets) {
+                    sb.append(String.format(java.util.Locale.US, "%010d 00000 n \n", offset))
+                }
+                sb.append("trailer\n")
+                sb.append("<< /Size ${objs.size + 1} /Root 1 0 R >>\n")
+                sb.append("startxref\n")
+                sb.append("$xrefStart\n")
+                sb.append("%%EOF\n")
+
+                pdfFile.writeBytes(sb.toString().toByteArray(Charsets.ISO_8859_1))
             } catch (e: Throwable) {
                 e.printStackTrace()
             }
@@ -151,7 +150,8 @@ startxref
                     sizeBytes = pdfFile.length(),
                     mimeType = "application/pdf",
                     pageCount = 2,
-                    tempFilePath = pdfFile.absolutePath
+                    tempFilePath = pdfFile.absolutePath,
+                    dateModified = pdfFile.lastModified()
                 )
             )
         }
@@ -164,14 +164,12 @@ startxref
                     "word/document.xml" to """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
-    <w:p><w:r><w:t>DocMaster Product Specification &amp; Design Document</w:t></w:r></w:p>
-    <w:p><w:r><w:t>Project Objective: Provide a futuristic, cosmic-styled mobile workstation that eliminates reliance on heavy cloud converters.</w:t></w:r></w:p>
-    <w:p><w:r><w:t>Section 1: User Experience</w:t></w:r></w:p>
-    <w:p><w:r><w:t>The interface adopts deep cosmic violet tones with luminous magenta and cyan neon borders. Floating glassmorphic cards display real-time status and file details.</w:t></w:r></w:p>
-    <w:p><w:r><w:t>Section 2: Full Screen Canvas</w:t></w:r></w:p>
-    <w:p><w:r><w:t>Documents expand to fit the entire display viewport. Unnecessary status indicators or outer white padding are suppressed for an immersive reading experience.</w:t></w:r></w:p>
-    <w:p><w:r><w:t>Section 3: Device Library Integration</w:t></w:r></w:p>
-    <w:p><w:r><w:t>Users can view any presentation, spreadsheet, document or PDF directly from their device storage without prior conversion.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>DocMaster Product Specification &amp; Design Document</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Project Objective: Provide a fast, all-in-one Office suite for Word, Excel, PowerPoint and PDF directly on mobile.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Section 1: All-Format Reader &amp; Editor</w:t></w:r></w:p>
+    <w:p><w:r><w:t>View, edit, bookmark, and organize Word, Excel, PowerPoint, and PDF documents offline with full privacy.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Section 2: Device Library Integration</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Users can view, edit, sort, and bookmark any presentation, spreadsheet, document, or PDF from device storage.</w:t></w:r></w:p>
   </w:body>
 </w:document>"""
                 )
@@ -184,7 +182,8 @@ startxref
                         sizeBytes = docxFile.length(),
                         mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                         pageCount = 1,
-                        tempFilePath = docxFile.absolutePath
+                        tempFilePath = docxFile.absolutePath,
+                        dateModified = docxFile.lastModified()
                     )
                 )
             }
@@ -192,26 +191,45 @@ startxref
             e.printStackTrace()
         }
 
-        // 4. Excel Spreadsheet (.xlsx / .csv)
+        // 4. Real Multi-Sheet Excel Workbook (.xlsx)
         try {
-            val xlsxFile = File(docsDir, "Global_Financial_Model.csv")
-            if (!xlsxFile.exists() || xlsxFile.length() < 50) {
-                val csvContent = """Quarter,Revenue,Operations,Gross Margin,Net Profit,Status
-Q1 2026,$1,450,000,$820,000,76.8%,$630,000,Completed
-Q2 2026,$1,890,000,$940,000,101.0%,$950,000,Target Reached
-Q3 2026,$2,350,000,$1,080,000,117.5%,$1,270,000,On Track
-Q4 2026,$3,100,000,$1,250,000,148.0%,$1,850,000,Projected
-Annual Total,$8,790,000,$4,090,000,114.9%,$4,700,000,Audited"""
-                xlsxFile.writeText(csvContent)
+            val xlsxRealFile = File(docsDir, "Quarterly_Business_Tracker.xlsx")
+            if (!xlsxRealFile.exists() || xlsxRealFile.length() < 100) {
+                val wb = com.example.model.ExcelWorkbook(
+                    fileName = xlsxRealFile.name,
+                    sheets = listOf(
+                        com.example.model.ExcelSheet(
+                            name = "Revenue",
+                            headers = listOf("Quarter", "Revenue", "Expenses", "Net Profit", "Status"),
+                            rows = listOf(
+                                listOf("Q1 2026", "$1,450,000", "$820,000", "$630,000", "Completed"),
+                                listOf("Q2 2026", "$1,890,000", "$940,000", "$950,000", "Target Met"),
+                                listOf("Q3 2026", "$2,350,000", "$1,080,000", "$1,270,000", "On Track"),
+                                listOf("Q4 2026", "$3,100,000", "$1,250,000", "$1,850,000", "Projected")
+                            )
+                        ),
+                        com.example.model.ExcelSheet(
+                            name = "Departments",
+                            headers = listOf("Team", "Budget", "Headcount", "Utilization"),
+                            rows = listOf(
+                                listOf("Engineering", "$420,000", "18", "94%"),
+                                listOf("Design", "$160,000", "6", "91%"),
+                                listOf("Operations", "$240,000", "9", "88%")
+                            )
+                        )
+                    )
+                )
+                OfficeEngine.saveExcelWorkbook(wb, xlsxRealFile)
             }
-            if (xlsxFile.exists()) {
+            if (xlsxRealFile.exists()) {
                 generatedItems.add(
                     DocumentItem(
-                        name = xlsxFile.name,
-                        sizeBytes = xlsxFile.length(),
-                        mimeType = "text/csv",
-                        pageCount = 1,
-                        tempFilePath = xlsxFile.absolutePath
+                        name = xlsxRealFile.name,
+                        sizeBytes = xlsxRealFile.length(),
+                        mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        pageCount = 2,
+                        tempFilePath = xlsxRealFile.absolutePath,
+                        dateModified = xlsxRealFile.lastModified()
                     )
                 )
             }
@@ -219,18 +237,45 @@ Annual Total,$8,790,000,$4,090,000,114.9%,$4,700,000,Audited"""
             e.printStackTrace()
         }
 
-        // 5. Release Notes (.txt)
+        // 5. Excel CSV Spreadsheet (.csv)
+        try {
+            val csvFile = File(docsDir, "Global_Financial_Model.csv")
+            if (!csvFile.exists() || csvFile.length() < 50) {
+                val csvContent = """Quarter,Revenue,Operations,Gross Margin,Net Profit,Status
+Q1 2026,"$1,450,000","$820,000",76.8%,"$630,000",Completed
+Q2 2026,"$1,890,000","$940,000",101.0%,"$950,000",Target Reached
+Q3 2026,"$2,350,000","$1,080,000",117.5%,"$1,270,000",On Track
+Q4 2026,"$3,100,000","$1,250,000",148.0%,"$1,850,000",Projected
+Annual Total,"$8,790,000","$4,090,000",114.9%,"$4,700,000",Audited"""
+                csvFile.writeText(csvContent)
+            }
+            if (csvFile.exists()) {
+                generatedItems.add(
+                    DocumentItem(
+                        name = csvFile.name,
+                        sizeBytes = csvFile.length(),
+                        mimeType = "text/csv",
+                        pageCount = 1,
+                        tempFilePath = csvFile.absolutePath,
+                        dateModified = csvFile.lastModified()
+                    )
+                )
+            }
+        } catch (e: Throwable) {
+            e.printStackTrace()
+        }
+
+        // 6. Release Notes (.txt)
         try {
             val txtFile = File(docsDir, "Release_Notes_v2.0.txt")
             if (!txtFile.exists() || txtFile.length() < 20) {
                 txtFile.writeText(
                     """DocMaster v2.0 - Release Notes & Changelog
 ===========================================
-- New Feature: View all device documents (PDF, PPTX, Word, Excel) without conversion.
-- Feature: Automatic deletion of uploaded input files upon conversion completion.
-- Feature: Immersive zero-whitespace full-screen document viewing mode.
-- Feature: High-speed search bar in History & All Documents screens.
-- UI: Deep cosmic nebula sci-fi theme with frosted glassmorphic card styling.
+- New Feature: View & edit PDF, PPTX, Word, Excel, CSV, and Text offline.
+- Feature: Vertical & Horizontal PDF reading with Night Mode and zoom.
+- Feature: Bookmark important documents and sort by Name, Date, Size, or Type.
+- Feature: Automatic deletion of temporary upload cache upon conversion.
 """
                 )
             }
@@ -241,7 +286,8 @@ Annual Total,$8,790,000,$4,090,000,114.9%,$4,700,000,Audited"""
                         sizeBytes = txtFile.length(),
                         mimeType = "text/plain",
                         pageCount = 1,
-                        tempFilePath = txtFile.absolutePath
+                        tempFilePath = txtFile.absolutePath,
+                        dateModified = txtFile.lastModified()
                     )
                 )
             }

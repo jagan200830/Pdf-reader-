@@ -56,18 +56,25 @@ fun ImageViewerComponent(
     onToggleFullscreen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var bitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(0f) }
+    val fileKey = remember(file.absolutePath, file.lastModified(), file.length()) {
+        "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+    }
+    var bitmap by remember(fileKey) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var isLoading by remember(fileKey) { mutableStateOf(true) }
+    var loadError by remember(fileKey) { mutableStateOf(false) }
+    var scale by remember(fileKey) { mutableFloatStateOf(1f) }
+    var offsetX by remember(fileKey) { mutableFloatStateOf(0f) }
+    var offsetY by remember(fileKey) { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(file) {
-        withContext(Dispatchers.IO) {
-            val bmp = BitmapFactory.decodeFile(file.absolutePath)
-            withContext(Dispatchers.Main) {
-                bitmap = bmp
-            }
+    LaunchedEffect(fileKey) {
+        isLoading = true
+        loadError = false
+        val bmp = withContext(Dispatchers.IO) {
+            com.example.engine.PdfEngine.decodeSampledBitmapWithExif(file, maxDim = 2048)
         }
+        bitmap = bmp
+        loadError = (bmp == null)
+        isLoading = false
     }
 
     Column(
@@ -166,9 +173,11 @@ fun ImageViewerComponent(
                 },
             contentAlignment = Alignment.Center
         ) {
-            if (bitmap != null) {
+            val currentBmp = bitmap
+            if (currentBmp != null) {
+                val imgBmp = remember(currentBmp) { currentBmp.asImageBitmap() }
                 Image(
-                    bitmap = bitmap!!.asImageBitmap(),
+                    bitmap = imgBmp,
                     contentDescription = file.name,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
@@ -179,6 +188,14 @@ fun ImageViewerComponent(
                             translationX = offsetX,
                             translationY = offsetY
                         )
+                )
+            } else if (isLoading) {
+                androidx.compose.material3.CircularProgressIndicator(color = Color.White)
+            } else if (loadError) {
+                Text(
+                    text = "Unable to preview this image.",
+                    color = Color.White.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.bodyMedium
                 )
             }
         }

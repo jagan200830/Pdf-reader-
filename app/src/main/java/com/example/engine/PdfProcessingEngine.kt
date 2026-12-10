@@ -555,21 +555,26 @@ object PdfProcessingEngine {
         val document = PdfDocument()
         var firstThumb: Bitmap? = null
 
+        val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         imageUris.forEachIndexed { index, imgUri ->
             context.contentResolver.openInputStream(imgUri)?.use { stream ->
                 val bitmap = android.graphics.BitmapFactory.decodeStream(stream)
                 if (bitmap != null) {
-                    val pageW = bitmap.width.coerceAtMost(2400)
-                    val pageH = bitmap.height.coerceAtMost(3200)
+                    val maxDim = 1600f
+                    val scale = if (bitmap.width > maxDim || bitmap.height > maxDim) {
+                        minOf(maxDim / bitmap.width.toFloat(), maxDim / bitmap.height.toFloat())
+                    } else 1f
+                    val pageW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                    val pageH = (bitmap.height * scale).toInt().coerceAtLeast(1)
                     val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, index + 1).create()
                     val page = document.startPage(pageInfo)
 
                     val dest = Rect(0, 0, pageW, pageH)
-                    page.canvas.drawBitmap(bitmap, null, dest, null)
+                    page.canvas.drawBitmap(bitmap, null, dest, drawPaint)
                     document.finishPage(page)
 
                     if (firstThumb == null) {
-                        firstThumb = Bitmap.createScaledBitmap(bitmap, 300, (300f / bitmap.width * bitmap.height).toInt(), true)
+                        firstThumb = Bitmap.createScaledBitmap(bitmap, 300, (300f / bitmap.width * bitmap.height).toInt().coerceAtLeast(1), true)
                     }
                     bitmap.recycle()
                 }

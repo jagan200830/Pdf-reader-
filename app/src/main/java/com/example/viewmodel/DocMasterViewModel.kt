@@ -31,17 +31,31 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+import android.content.Context
+import com.example.model.ExcelSheet
+import com.example.model.PptSlide
+import com.example.model.WordElement
+
 enum class ScreenState {
     DASHBOARD,
     TOOL_WORKBENCH,
     DOCUMENT_VIEWER,
     HISTORY,
     ALL_DOCUMENTS,
+    BOOKMARKS,
     ABOUT
+}
+
+enum class SortOrder(val label: String) {
+    DATE_DESC("Newest"),
+    NAME_ASC("Name A–Z"),
+    SIZE_DESC("Size"),
+    TYPE_ASC("Type")
 }
 
 class DocMasterViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val prefs = application.getSharedPreferences("docmaster_prefs", Context.MODE_PRIVATE)
     private val db = DocMasterDatabase.getDatabase(application)
     private val historyDao = db.historyDao()
 
@@ -54,8 +68,22 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isLoadingDocuments = MutableStateFlow(false)
     val isLoadingDocuments: StateFlow<Boolean> = _isLoadingDocuments.asStateFlow()
 
-    private val _screenState = MutableStateFlow(ScreenState.DASHBOARD)
+    private val _screenState = MutableStateFlow(ScreenState.ALL_DOCUMENTS)
     val screenState = _screenState.asStateFlow()
+
+    private val _activeTabScreen = MutableStateFlow(ScreenState.ALL_DOCUMENTS)
+    val activeTabScreen = _activeTabScreen.asStateFlow()
+
+    private val _sortOrder = MutableStateFlow(SortOrder.DATE_DESC)
+    val sortOrder = _sortOrder.asStateFlow()
+
+    private val _bookmarkedKeys = MutableStateFlow(
+        prefs.getStringSet("bookmarks", emptySet())?.toSet() ?: emptySet()
+    )
+    val bookmarkedKeys: StateFlow<Set<String>> = _bookmarkedKeys.asStateFlow()
+
+    private val _openEditorOnStart = MutableStateFlow(false)
+    val openEditorOnStart: StateFlow<Boolean> = _openEditorOnStart.asStateFlow()
 
     private val _selectedCategory = MutableStateFlow(ToolCategory.ALL)
     val selectedCategory = _selectedCategory.asStateFlow()
@@ -97,7 +125,13 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
     private val _viewingText = MutableStateFlow<TextDocument?>(null)
     val viewingText = _viewingText.asStateFlow()
 
-    private val _isDarkMode = MutableStateFlow(true)
+    private val _isResolvingViewerFile = MutableStateFlow(false)
+    val isResolvingViewerFile = _isResolvingViewerFile.asStateFlow()
+
+    private val _viewerErrorMessage = MutableStateFlow<String?>(null)
+    val viewerErrorMessage = _viewerErrorMessage.asStateFlow()
+
+    private val _isDarkMode = MutableStateFlow(prefs.getBoolean("dark_mode", true))
     val isDarkMode = _isDarkMode.asStateFlow()
 
     init {
@@ -108,9 +142,26 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val context = getApplication<Application>()
-                val docs = FileUtils.loadAllAvailableDocuments(context)
+                val localDocs = FileUtils.loadLocalDocumentsOnly(context)
                 withContext(Dispatchers.Main) {
-                    _allDeviceDocuments.value = docs
+                    if (_allDeviceDocuments.value.isEmpty()) {
+                        _allDeviceDocuments.value = localDocs
+                    } else {
+                        val existing = _allDeviceDocuments.value
+                        val merged = (localDocs + existing).distinctBy { it.tempFilePath ?: it.name }
+                        _allDeviceDocuments.value = merged
+                    }
+                    _isLoadingDocuments.value = true
+                }
+
+                val scanned = FileUtils.scanDeviceDocuments(context)
+                withContext(Dispatchers.Main) {
+                    val current = _allDeviceDocuments.value
+                    val existingNames = current.map { it.name }.toSet()
+                    val newScanned = scanned.filter { !existingNames.contains(it.name) }
+                    if (newScanned.isNotEmpty()) {
+                        _allDeviceDocuments.value = current + newScanned
+                    }
                     _isLoadingDocuments.value = false
                 }
             } catch (e: Throwable) {
@@ -127,22 +178,19 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
             val context = getApplication<Application>()
             try {
                 val tempFile = FileUtils.copyUriToTempFile(context, uri, customPrefix = "imported_")
-                val fileName = FileUtils.getFileName(context.contentResolver, uri) ?: tempFile.name
+                val rawName = FileUtils.getFileName(context.contentResolver, uri) ?: tempFile.name
+                val rawMime = context.contentResolver.getType(uri)
+                val detectedExt = FileUtils.detectDocumentExtension(tempFile, rawName, rawMime)
+                val fileName = if (rawName.contains('.')) rawName else "$rawName.$detectedExt"
                 val size = tempFile.length()
-                val mimeType = context.contentResolver.getType(uri) ?: when (tempFile.extension.lowercase()) {
-                    "pdf" -> "application/pdf"
-                    "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    "doc" -> "application/msword"
-                    "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                    "xls" -> "application/vnd.ms-excel"
-                    "csv" -> "text/csv"
-                    "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-                    "ppt" -> "application/vnd.ms-powerpoint"
-                    else -> "text/plain"
+                val mimeType = if (!rawMime.isNullOrBlank() && rawMime != "application/octet-stream" && rawMime != "*/*") {
+                    rawMime
+                } else {
+                    FileUtils.mimeTypeForExtension(detectedExt)
                 }
 
                 var pageCount = 1
-                if (tempFile.extension.lowercase() == "pdf") {
+                if (detectedExt == "pdf") {
                     pageCount = PdfEngine.getPdfPageCount(tempFile)
                 }
 
@@ -166,11 +214,160 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun toggleDarkMode() {
-        _isDarkMode.value = !_isDarkMode.value
+        val next = !_isDarkMode.value
+        _isDarkMode.value = next
+        prefs.edit().putBoolean("dark_mode", next).apply()
     }
 
     fun setScreen(screen: ScreenState) {
+        if (screen in listOf(
+                ScreenState.ALL_DOCUMENTS,
+                ScreenState.HISTORY,
+                ScreenState.BOOKMARKS,
+                ScreenState.DASHBOARD
+            )
+        ) {
+            _activeTabScreen.value = screen
+        }
         _screenState.value = screen
+    }
+
+    fun setSortOrder(order: SortOrder) {
+        _sortOrder.value = order
+    }
+
+    fun bookmarkKey(doc: DocumentItem): String = doc.tempFilePath ?: doc.name
+
+    fun isBookmarked(doc: DocumentItem): Boolean {
+        val key = bookmarkKey(doc)
+        return _bookmarkedKeys.value.contains(key) || _bookmarkedKeys.value.contains(doc.name)
+    }
+
+    fun toggleBookmark(doc: DocumentItem) {
+        val key = bookmarkKey(doc)
+        val current = _bookmarkedKeys.value.toMutableSet()
+        if (current.contains(key)) {
+            current.remove(key)
+        } else {
+            current.add(key)
+        }
+        _bookmarkedKeys.value = current
+        prefs.edit().putStringSet("bookmarks", current.toSet()).apply()
+    }
+
+    fun consumeOpenEditorOnStart(): Boolean {
+        val shouldOpen = _openEditorOnStart.value
+        _openEditorOnStart.value = false
+        return shouldOpen
+    }
+
+    fun openDocumentInEditor(item: DocumentItem) {
+        _openEditorOnStart.value = true
+        openDocumentInViewer(item)
+    }
+
+    fun createNewDocument(ext: String, rawTitle: String = "") {
+        viewModelScope.launch(Dispatchers.IO) {
+            val context = getApplication<Application>()
+            val cleanExt = ext.lowercase().trimStart('.')
+            val docsDir = File(context.filesDir, "device_documents").apply { mkdirs() }
+            val defaultBase = when (cleanExt) {
+                "docx" -> "New_Document"
+                "pptx" -> "New_Presentation"
+                "xlsx" -> "New_Spreadsheet"
+                else -> "New_Note"
+            }
+            val baseName = rawTitle.trim()
+                .ifBlank { "${defaultBase}_${System.currentTimeMillis() % 10000}" }
+                .substringBeforeLast('.')
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .ifBlank { defaultBase }
+            var targetFile = File(docsDir, "$baseName.$cleanExt")
+            var suffix = 1
+            while (targetFile.exists()) {
+                targetFile = File(docsDir, "${baseName}_$suffix.$cleanExt")
+                suffix++
+            }
+
+            val created = when (cleanExt) {
+                "docx" -> OfficeEngine.saveWordDocx(
+                    WordDocument(
+                        fileName = targetFile.name,
+                        elements = listOf(
+                            WordElement.Paragraph(baseName.replace('_', ' '), isHeading = true),
+                            WordElement.Paragraph("Start typing your document here...")
+                        )
+                    ),
+                    targetFile
+                )
+                "pptx" -> OfficeEngine.savePptPresentation(
+                    PptPresentation(
+                        fileName = targetFile.name,
+                        slides = listOf(
+                            PptSlide(
+                                slideNumber = 1,
+                                title = baseName.replace('_', ' '),
+                                contentLines = listOf("Key point 1", "Key point 2")
+                            )
+                        )
+                    ),
+                    targetFile
+                )
+                "xlsx" -> OfficeEngine.saveExcelWorkbook(
+                    ExcelWorkbook(
+                        fileName = targetFile.name,
+                        sheets = listOf(
+                            ExcelSheet(
+                                name = "Sheet1",
+                                headers = listOf("Item", "Category", "Amount"),
+                                rows = listOf(
+                                    listOf("Sample Item", "General", "100"),
+                                    listOf("", "", "")
+                                )
+                            )
+                        )
+                    ),
+                    targetFile
+                )
+                else -> OfficeEngine.saveTextDocument("# ${baseName.replace('_', ' ')}\n\n", targetFile)
+            }
+
+            if (created && targetFile.exists()) {
+                val docItem = DocumentItem(
+                    name = targetFile.name,
+                    uri = Uri.fromFile(targetFile),
+                    sizeBytes = targetFile.length(),
+                    mimeType = FileUtils.mimeTypeForExtension(cleanExt),
+                    tempFilePath = targetFile.absolutePath,
+                    dateModified = targetFile.lastModified()
+                )
+                withContext(Dispatchers.Main) {
+                    _allDeviceDocuments.value = listOf(docItem) + _allDeviceDocuments.value.filter { it.tempFilePath != docItem.tempFilePath }
+                    _openEditorOnStart.value = true
+                    openDocumentInViewer(docItem)
+                }
+            }
+        }
+    }
+
+    fun deleteDeviceDocument(doc: DocumentItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val context = getApplication<Application>()
+            val docsDir = File(context.filesDir, "device_documents").absolutePath
+            val localFile = doc.tempFilePath?.let { File(it) }
+            if (localFile != null && localFile.exists() && localFile.absolutePath.startsWith(docsDir)) {
+                localFile.delete()
+            }
+            val key = bookmarkKey(doc)
+            val updatedBookmarks = _bookmarkedKeys.value.toMutableSet().apply { remove(key) }
+            prefs.edit().putStringSet("bookmarks", updatedBookmarks.toSet()).apply()
+            withContext(Dispatchers.Main) {
+                _bookmarkedKeys.value = updatedBookmarks
+                _allDeviceDocuments.value = _allDeviceDocuments.value.filterNot {
+                    it.id == doc.id || (doc.tempFilePath != null && it.tempFilePath == doc.tempFilePath)
+                }
+            }
+        }
     }
 
     fun selectCategory(category: ToolCategory) {
@@ -185,10 +382,34 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
         _activeTool.value = tool
         _lastResult.value = null
         if (tool.isViewerOnly) {
-            if (_viewingDoc.value == null && _allDeviceDocuments.value.isNotEmpty()) {
-                openDocumentInViewer(_allDeviceDocuments.value.first())
+            val desiredExts = when (tool.id) {
+                ToolId.VIEW_EXCEL -> setOf("xlsx", "xls", "xlsm", "csv", "tsv")
+                ToolId.VIEW_WORD -> setOf("docx", "doc", "rtf")
+                ToolId.VIEW_PPT -> setOf("pptx", "ppt")
+                else -> null
+            }
+            if (desiredExts == null) {
+                if (_viewingDoc.value != null) {
+                    _screenState.value = ScreenState.DOCUMENT_VIEWER
+                } else {
+                    _viewingDoc.value = null
+                    _screenState.value = ScreenState.DOCUMENT_VIEWER
+                }
             } else {
-                _screenState.value = ScreenState.DOCUMENT_VIEWER
+                val currentExt = _viewingDoc.value?.name?.substringAfterLast('.', "")?.lowercase()
+                if (currentExt in desiredExts) {
+                    _screenState.value = ScreenState.DOCUMENT_VIEWER
+                } else {
+                    val match = _allDeviceDocuments.value.firstOrNull {
+                        it.name.substringAfterLast('.', "").lowercase() in desiredExts
+                    }
+                    if (match != null) {
+                        openDocumentInViewer(match)
+                    } else {
+                        _viewingDoc.value = null
+                        _screenState.value = ScreenState.DOCUMENT_VIEWER
+                    }
+                }
             }
         } else {
             _screenState.value = ScreenState.TOOL_WORKBENCH
@@ -199,15 +420,21 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
         when (_screenState.value) {
             ScreenState.TOOL_WORKBENCH,
             ScreenState.DOCUMENT_VIEWER,
-            ScreenState.HISTORY,
-            ScreenState.ALL_DOCUMENTS,
             ScreenState.ABOUT -> {
-                _screenState.value = ScreenState.DASHBOARD
+                _screenState.value = _activeTabScreen.value
                 _activeTool.value = null
                 _lastResult.value = null
             }
+            ScreenState.HISTORY,
+            ScreenState.BOOKMARKS,
             ScreenState.DASHBOARD -> {
-                // Already at root
+                _activeTabScreen.value = ScreenState.ALL_DOCUMENTS
+                _screenState.value = ScreenState.ALL_DOCUMENTS
+                _activeTool.value = null
+                _lastResult.value = null
+            }
+            ScreenState.ALL_DOCUMENTS -> {
+                // Already at root tab
             }
         }
     }
@@ -218,14 +445,21 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
             val newItems = mutableListOf<DocumentItem>()
             for (uri in uris) {
                 val tempFile = FileUtils.copyUriToTempFile(context, uri)
-                val fileName = FileUtils.getFileName(context.contentResolver, uri) ?: tempFile.name
+                val rawName = FileUtils.getFileName(context.contentResolver, uri) ?: tempFile.name
+                val rawMime = context.contentResolver.getType(uri)
+                val detectedExt = FileUtils.detectDocumentExtension(tempFile, rawName, rawMime)
+                val fileName = if (rawName.contains('.')) rawName else "$rawName.$detectedExt"
                 val size = tempFile.length()
-                val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                val mimeType = if (!rawMime.isNullOrBlank() && rawMime != "application/octet-stream") {
+                    rawMime
+                } else {
+                    FileUtils.mimeTypeForExtension(detectedExt)
+                }
 
                 var pageCount = 1
                 var thumbnail: Bitmap? = null
 
-                if (tempFile.extension.lowercase() == "pdf") {
+                if (detectedExt == "pdf") {
                     pageCount = PdfEngine.getPdfPageCount(tempFile)
                     thumbnail = PdfEngine.renderPdfPageToBitmap(tempFile, 0, 0.5f)
                 }
@@ -273,27 +507,21 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
             val context = getApplication<Application>()
             try {
                 val tempFile = FileUtils.copyUriToTempFile(context, uri)
-                val fileName = FileUtils.getFileName(context.contentResolver, uri) ?: tempFile.name
+                val rawName = FileUtils.getFileName(context.contentResolver, uri) ?: tempFile.name
+                val rawMime = context.contentResolver.getType(uri)
+                val detectedExt = FileUtils.detectDocumentExtension(tempFile, rawName, rawMime)
+                val fileName = if (rawName.contains('.')) rawName else "$rawName.$detectedExt"
                 val size = tempFile.length()
-                val mimeType = context.contentResolver.getType(uri) ?: when (tempFile.extension.lowercase()) {
-                    "pdf" -> "application/pdf"
-                    "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    "doc" -> "application/msword"
-                    "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                    "xls" -> "application/vnd.ms-excel"
-                    "csv" -> "text/csv"
-                    "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-                    "ppt" -> "application/vnd.ms-powerpoint"
-                    "jpg", "jpeg" -> "image/jpeg"
-                    "png" -> "image/png"
-                    "webp" -> "image/webp"
-                    else -> "text/plain"
+                val mimeType = if (!rawMime.isNullOrBlank() && rawMime != "application/octet-stream" && rawMime != "*/*") {
+                    rawMime
+                } else {
+                    FileUtils.mimeTypeForExtension(detectedExt)
                 }
 
                 var pageCount = 1
                 var thumbnail: Bitmap? = null
 
-                if (tempFile.extension.lowercase() == "pdf") {
+                if (detectedExt == "pdf") {
                     pageCount = PdfEngine.getPdfPageCount(tempFile)
                     thumbnail = PdfEngine.renderPdfPageToBitmap(tempFile, 0, 0.5f)
                 }
@@ -318,6 +546,13 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openDocumentInViewer(item: DocumentItem) {
+        _viewingExcel.value = null
+        _viewingWord.value = null
+        _viewingPpt.value = null
+        _viewingText.value = null
+        _viewerErrorMessage.value = null
+        val initialExists = item.tempFilePath?.let { File(it).exists() } == true
+        _isResolvingViewerFile.value = !initialExists
         _viewingDoc.value = item
         _screenState.value = ScreenState.DOCUMENT_VIEWER
 
@@ -328,42 +563,57 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
                 if (item.uri != Uri.EMPTY) {
                     try {
                         file = FileUtils.copyUriToTempFile(context, item.uri)
-                        val resolvedPath = file.absolutePath
-                        withContext(Dispatchers.Main) {
-                            _viewingDoc.value = item.copy(tempFilePath = resolvedPath)
-                        }
                     } catch (e: Exception) {
                         e.printStackTrace()
                     }
                 }
             }
-            if (file == null || !file.exists()) return@launch
+            if (file == null || !file.exists()) {
+                withContext(Dispatchers.Main) {
+                    _isResolvingViewerFile.value = false
+                    _viewerErrorMessage.value = "Could not access this file. Try opening it from Browse Storage."
+                }
+                return@launch
+            }
+
+            val ext = FileUtils.detectDocumentExtension(file, item.name, item.mimeType)
+            val resolvedMime = if (item.mimeType == "*/*" || item.mimeType == "application/octet-stream") {
+                FileUtils.mimeTypeForExtension(ext)
+            } else item.mimeType
+            val resolvedItem = item.copy(
+                tempFilePath = file.absolutePath,
+                sizeBytes = file.length(),
+                mimeType = resolvedMime
+            )
+            withContext(Dispatchers.Main) {
+                _viewingDoc.value = resolvedItem
+                _isResolvingViewerFile.value = false
+            }
 
             // Track accessed document in Recent history
             try {
-                val extUpper = file.extension.uppercase().ifEmpty { "DOC" }
+                val extUpper = ext.uppercase().ifEmpty { "DOC" }
                 historyDao.insert(
                     ProcessedFileEntity(
-                        fileName = item.name,
+                        fileName = resolvedItem.name,
                         toolType = "Viewed",
                         fileType = extUpper,
                         filePath = file.absolutePath,
-                        originalSizeBytes = item.sizeBytes,
+                        originalSizeBytes = resolvedItem.sizeBytes,
                         processedSizeBytes = file.length(),
-                        mimeType = item.mimeType
+                        mimeType = resolvedMime
                     )
                 )
             } catch (e: Exception) {
                 e.printStackTrace()
             }
 
-            val ext = file.extension.lowercase()
             when {
-                ext in listOf("xlsx", "xls", "csv") -> {
+                ext in listOf("xlsx", "xls", "xlsm", "csv", "tsv") -> {
                     val workbook = OfficeEngine.parseExcelWorkbook(file)
                     withContext(Dispatchers.Main) { _viewingExcel.value = workbook }
                 }
-                ext in listOf("docx", "doc") -> {
+                ext in listOf("docx", "doc", "rtf") -> {
                     val wordDoc = OfficeEngine.parseWordDocument(file)
                     withContext(Dispatchers.Main) { _viewingWord.value = wordDoc }
                 }
@@ -378,6 +628,119 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
                 ext == "pdf" -> {
                     // Handled directly via PdfRenderer in viewer screen
                 }
+                else -> {
+                    if (ext !in listOf("jpg", "jpeg", "png", "webp")) {
+                        val txt = OfficeEngine.parseTextDocument(file)
+                        withContext(Dispatchers.Main) { _viewingText.value = txt }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveEditableTargetFile(sourceFile: File?, desiredExt: String, baseName: String): File {
+        val context = getApplication<Application>()
+        if (sourceFile != null && sourceFile.exists() && sourceFile.canWrite() &&
+            sourceFile.extension.lowercase() == desiredExt.lowercase()
+        ) {
+            return sourceFile
+        }
+        val docsDir = File(context.filesDir, "device_documents").apply { mkdirs() }
+        val cleanBase = baseName.substringBeforeLast('.').ifBlank { "Document" }
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        return File(docsDir, "$cleanBase.$desiredExt")
+    }
+
+    private suspend fun finalizeSavedDocument(savedFile: File, mimeType: String) {
+        val updatedItem = DocumentItem(
+            name = savedFile.name,
+            uri = Uri.fromFile(savedFile),
+            sizeBytes = savedFile.length(),
+            mimeType = mimeType,
+            tempFilePath = savedFile.absolutePath
+        )
+        try {
+            historyDao.insert(
+                ProcessedFileEntity(
+                    fileName = savedFile.name,
+                    toolType = "Edited",
+                    fileType = savedFile.extension.uppercase(),
+                    filePath = savedFile.absolutePath,
+                    originalSizeBytes = savedFile.length(),
+                    processedSizeBytes = savedFile.length(),
+                    mimeType = mimeType
+                )
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        withContext(Dispatchers.Main) {
+            _viewingDoc.value = updatedItem
+            _allDeviceDocuments.value = listOf(updatedItem) + _allDeviceDocuments.value.filter { it.name != updatedItem.name }
+        }
+    }
+
+    fun saveEditedWord(doc: WordDocument, sourceFile: File?, onComplete: (File?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val target = resolveEditableTargetFile(sourceFile, "docx", doc.fileName)
+            val updatedDoc = doc.copy(fileName = target.name)
+            val ok = OfficeEngine.saveWordDocx(updatedDoc, target)
+            if (ok) {
+                withContext(Dispatchers.Main) { _viewingWord.value = updatedDoc }
+                finalizeSavedDocument(target, FileUtils.mimeTypeForExtension("docx"))
+                withContext(Dispatchers.Main) { onComplete(target) }
+            } else {
+                withContext(Dispatchers.Main) { onComplete(null) }
+            }
+        }
+    }
+
+    fun saveEditedPpt(ppt: PptPresentation, sourceFile: File?, onComplete: (File?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val target = resolveEditableTargetFile(sourceFile, "pptx", ppt.fileName)
+            val updatedPpt = ppt.copy(fileName = target.name)
+            val ok = OfficeEngine.savePptPresentation(updatedPpt, target)
+            if (ok) {
+                withContext(Dispatchers.Main) { _viewingPpt.value = updatedPpt }
+                finalizeSavedDocument(target, FileUtils.mimeTypeForExtension("pptx"))
+                withContext(Dispatchers.Main) { onComplete(target) }
+            } else {
+                withContext(Dispatchers.Main) { onComplete(null) }
+            }
+        }
+    }
+
+    fun saveEditedExcel(workbook: ExcelWorkbook, sourceFile: File?, onComplete: (File?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentExt = sourceFile?.extension?.lowercase()
+            val desiredExt = if (currentExt == "csv") "csv" else "xlsx"
+            val target = resolveEditableTargetFile(sourceFile, desiredExt, workbook.fileName)
+            val updatedWb = workbook.copy(fileName = target.name)
+            val ok = OfficeEngine.saveExcelWorkbook(updatedWb, target)
+            if (ok) {
+                withContext(Dispatchers.Main) { _viewingExcel.value = updatedWb }
+                finalizeSavedDocument(target, FileUtils.mimeTypeForExtension(desiredExt))
+                withContext(Dispatchers.Main) { onComplete(target) }
+            } else {
+                withContext(Dispatchers.Main) { onComplete(null) }
+            }
+        }
+    }
+
+    fun saveEditedText(text: String, sourceFile: File?, fileName: String, onComplete: (File?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentExt = sourceFile?.extension?.lowercase()?.takeIf {
+                it in listOf("txt", "md", "json", "log", "xml")
+            } ?: "txt"
+            val target = resolveEditableTargetFile(sourceFile, currentExt, fileName)
+            val ok = OfficeEngine.saveTextDocument(text, target)
+            if (ok) {
+                val parsed = OfficeEngine.parseTextDocument(target)
+                withContext(Dispatchers.Main) { _viewingText.value = parsed }
+                finalizeSavedDocument(target, FileUtils.mimeTypeForExtension(currentExt))
+                withContext(Dispatchers.Main) { onComplete(target) }
+            } else {
+                withContext(Dispatchers.Main) { onComplete(null) }
             }
         }
     }
@@ -762,8 +1125,31 @@ class DocMasterViewModel(application: Application) : AndroidViewModel(applicatio
                 _viewingDoc.value = currentDoc.copy(
                     name = newFileName,
                     tempFilePath = newFile.absolutePath,
-                    uri = Uri.fromFile(newFile)
+                    uri = Uri.fromFile(newFile),
+                    dateModified = newFile.lastModified()
                 )
+            }
+
+            _allDeviceDocuments.value = _allDeviceDocuments.value.map { doc ->
+                if (doc.tempFilePath == oldFile.absolutePath) {
+                    doc.copy(
+                        name = newFileName,
+                        tempFilePath = newFile.absolutePath,
+                        uri = Uri.fromFile(newFile),
+                        dateModified = newFile.lastModified()
+                    )
+                } else {
+                    doc
+                }
+            }
+
+            if (_bookmarkedKeys.value.contains(oldFile.absolutePath)) {
+                val updated = _bookmarkedKeys.value.toMutableSet().apply {
+                    remove(oldFile.absolutePath)
+                    add(newFile.absolutePath)
+                }
+                _bookmarkedKeys.value = updated
+                prefs.edit().putStringSet("bookmarks", updated.toSet()).apply()
             }
 
             viewModelScope.launch(Dispatchers.IO) {

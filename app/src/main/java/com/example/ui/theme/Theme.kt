@@ -27,6 +27,26 @@ private val CosmicColorScheme = darkColorScheme(
     outlineVariant = CosmicGlassStroke
 )
 
+private val LightOfficeColorScheme = lightColorScheme(
+    primary = IndigoPrimary,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFE0E7FF),
+    onPrimaryContainer = Color(0xFF1E1B4B),
+    secondary = VioletSecondary,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFF3E8FF),
+    onSecondaryContainer = Color(0xFF3B0764),
+    tertiary = Color(0xFF0284C7),
+    background = Color(0xFFF4F6FB),
+    onBackground = Color(0xFF0F172A),
+    surface = Color.White,
+    onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFE2E8F0),
+    onSurfaceVariant = Color(0xFF475569),
+    outline = Color(0xFFCBD5E1),
+    outlineVariant = Color(0xFFE2E8F0)
+)
+
 @Composable
 fun DocMasterTheme(
     darkTheme: Boolean = true,
@@ -34,7 +54,7 @@ fun DocMasterTheme(
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
-        colorScheme = CosmicColorScheme,
+        colorScheme = if (darkTheme) CosmicColorScheme else LightOfficeColorScheme,
         typography = Typography,
         content = content
     )

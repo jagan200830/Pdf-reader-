@@ -36,6 +36,8 @@ import com.example.model.DocTool
 import com.example.ui.theme.CosmicTextPrimary
 import com.example.ui.theme.CosmicTextSecondary
 
+import androidx.compose.ui.graphics.luminance
+
 @Composable
 fun ToolCard(
     tool: DocTool,
@@ -43,6 +45,10 @@ fun ToolCard(
     isGridView: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardBg = if (isDark) Color(0x351B0E3D) else MaterialTheme.colorScheme.surface
+    val cardBorder = if (isDark) Color(0x28E9D5FF) else MaterialTheme.colorScheme.outlineVariant
+
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -51,10 +57,10 @@ fun ToolCard(
             .testTag("tool_card_${tool.id.name.lowercase()}"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = Color(0x351B0E3D)
+            containerColor = cardBg
         ),
-        border = BorderStroke(1.dp, Color(0x28E9D5FF)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        border = BorderStroke(1.dp, cardBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp)
     ) {
         if (isGridView) {
             // Stacked Grid Layout: Icon at top so full card width is available for the title
@@ -110,7 +116,7 @@ fun ToolCard(
                     ),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    color = CosmicTextPrimary
+                    color = MaterialTheme.colorScheme.onSurface
                 )
 
                 Spacer(modifier = Modifier.height(4.dp))
@@ -121,7 +127,7 @@ fun ToolCard(
                         fontSize = 11.5.sp,
                         lineHeight = 15.sp
                     ),
-                    color = CosmicTextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -163,7 +169,7 @@ fun ToolCard(
                             ),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            color = CosmicTextPrimary,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f, fill = false)
                         )
 
@@ -193,7 +199,7 @@ fun ToolCard(
                             fontSize = 12.5.sp,
                             lineHeight = 17.sp
                         ),
-                        color = CosmicTextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -204,7 +210,7 @@ fun ToolCard(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                     contentDescription = null,
-                    tint = CosmicTextSecondary.copy(alpha = 0.6f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                     modifier = Modifier.size(20.dp)
                 )
             }

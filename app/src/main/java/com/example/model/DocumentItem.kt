@@ -11,7 +11,8 @@ data class DocumentItem(
     val mimeType: String = "*/*",
     val pageCount: Int = 1,
     val thumbnailBitmap: Bitmap? = null,
-    val tempFilePath: String? = null
+    val tempFilePath: String? = null,
+    val dateModified: Long = System.currentTimeMillis()
 ) {
     fun nameWithoutExtension(): String = name.substringBeforeLast(".")
 }

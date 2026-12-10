@@ -20,9 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -92,9 +89,8 @@ import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.VioletSecondary
 import com.example.viewmodel.DocMasterViewModel
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+
+import androidx.compose.ui.graphics.luminance
 
 @Composable
 fun DashboardScreen(
@@ -103,6 +99,10 @@ fun DashboardScreen(
     onViewDocument: (DocumentItem) -> Unit
 ) {
     val context = LocalContext.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardBg = if (isDark) Color(0x35190C3D) else MaterialTheme.colorScheme.surface
+    val cardBorder = if (isDark) Color(0x25E9D5FF) else MaterialTheme.colorScheme.outlineVariant
+
     val selectedCategory by viewModel.selectedCategory.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val recentFiles by viewModel.recentFiles.collectAsState()
@@ -116,38 +116,39 @@ fun DashboardScreen(
         if (uris.isNotEmpty()) {
             val firstUri = uris.first()
             val fileName = FileUtils.getFileName(context.contentResolver, firstUri) ?: ""
-            if (fileName.endsWith(".pdf", ignoreCase = true) ||
-                fileName.endsWith(".docx", ignoreCase = true) ||
-                fileName.endsWith(".xlsx", ignoreCase = true) ||
-                fileName.endsWith(".pptx", ignoreCase = true) ||
-                fileName.endsWith(".txt", ignoreCase = true) ||
-                fileName.endsWith(".doc", ignoreCase = true) ||
-                fileName.endsWith(".xls", ignoreCase = true) ||
-                fileName.endsWith(".ppt", ignoreCase = true) ||
-                fileName.endsWith(".csv", ignoreCase = true)) {
-                viewModel.importDocumentAndOpen(firstUri)
-            } else {
+            val mimeType = context.contentResolver.getType(firstUri) ?: ""
+            val extFromMime = FileUtils.extensionFromMimeType(mimeType) ?: ""
+            val extFromName = fileName.substringAfterLast('.', "").lowercase()
+            val isImage = mimeType.startsWith("image/") || extFromName in listOf("jpg", "jpeg", "png", "webp", "bmp", "gif") || extFromMime in listOf("jpg", "png", "webp")
+
+            if (isImage) {
                 viewModel.addFiles(uris)
                 DocTool.ALL_TOOLS.find { it.id == com.example.model.ToolId.IMAGE_TO_PDF }?.let {
                     onOpenTool(it)
                 }
+            } else {
+                viewModel.importDocumentAndOpen(firstUri)
             }
         }
     }
 
     // Filter tools by category and search
-    val filteredTools = DocTool.ALL_TOOLS.filter { tool ->
-        val matchesCategory = when (selectedCategory) {
-            ToolCategory.ALL -> true
-            else -> tool.category == selectedCategory
+    val filteredTools = remember(selectedCategory, searchQuery) {
+        DocTool.ALL_TOOLS.filter { tool ->
+            val matchesCategory = when (selectedCategory) {
+                ToolCategory.ALL -> true
+                else -> tool.category == selectedCategory
+            }
+            val matchesSearch = if (searchQuery.isBlank()) true else {
+                tool.title.contains(searchQuery, ignoreCase = true) ||
+                    tool.description.contains(searchQuery, ignoreCase = true) ||
+                    tool.category.title.contains(searchQuery, ignoreCase = true)
+            }
+            matchesCategory && matchesSearch
         }
-        val matchesSearch = if (searchQuery.isBlank()) true else {
-            tool.title.contains(searchQuery, ignoreCase = true) ||
-            tool.description.contains(searchQuery, ignoreCase = true) ||
-            tool.category.title.contains(searchQuery, ignoreCase = true)
-        }
-        matchesCategory && matchesSearch
     }
+    val chunkedTools = remember(filteredTools) { filteredTools.chunked(2) }
+    val recentTop5 = remember(recentFiles) { recentFiles.take(5) }
 
     LazyColumn(
         modifier = Modifier
@@ -170,14 +171,20 @@ fun DashboardScreen(
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .clickable { viewModel.setScreen(ScreenState.ALL_DOCUMENTS) },
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0x35190C3D)),
+                colors = CardDefaults.cardColors(containerColor = cardBg),
                 border = BorderStroke(
                     1.dp,
-                    androidx.compose.ui.graphics.Brush.horizontalGradient(
-                        listOf(Color(0x5538BDF8), Color(0x55A855F7), Color(0x35EC4899))
-                    )
+                    if (isDark) {
+                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            listOf(Color(0x5538BDF8), Color(0x55A855F7), Color(0x35EC4899))
+                        )
+                    } else {
+                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            listOf(cardBorder, cardBorder)
+                        )
+                    }
                 ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -206,7 +213,7 @@ fun DashboardScreen(
                                 Text(
                                     text = "All Documents Viewer",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = CosmicTextPrimary
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Surface(
@@ -224,7 +231,7 @@ fun DashboardScreen(
                             Text(
                                 text = "View PDF, PPTX, Word & Excel without converting",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = CosmicTextSecondary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
@@ -272,7 +279,7 @@ fun DashboardScreen(
                                         Text(
                                             text = doc.name,
                                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = CosmicTextPrimary,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.widthIn(max = 140.dp)
@@ -299,26 +306,26 @@ fun DashboardScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("tool_search_input"),
-                    placeholder = { Text("Search tools (e.g. compress, merge, word, excel)...", color = CosmicTextMuted) },
+                    placeholder = { Text("Search tools (e.g. compress, merge, word, excel)...", color = MaterialTheme.colorScheme.onSurfaceVariant) },
                     leadingIcon = {
-                        Icon(Icons.Default.Search, contentDescription = null, tint = CosmicNeonPurple)
+                        Icon(Icons.Default.Search, contentDescription = null, tint = IndigoPrimary)
                     },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { viewModel.setSearchQuery("") }) {
-                                Icon(Icons.Default.Clear, contentDescription = "Clear search", tint = CosmicTextSecondary)
+                                Icon(Icons.Default.Clear, contentDescription = "Clear search", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     },
                     shape = RoundedCornerShape(18.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = Color(0x351F104D),
-                        unfocusedContainerColor = Color(0x281B0E3D),
-                        focusedBorderColor = CosmicNeonPurple,
-                        unfocusedBorderColor = Color(0x35E9D5FF),
-                        focusedTextColor = CosmicTextPrimary,
-                        unfocusedTextColor = CosmicTextPrimary,
-                        cursorColor = CosmicNeonPurple
+                        focusedContainerColor = cardBg,
+                        unfocusedContainerColor = cardBg,
+                        focusedBorderColor = IndigoPrimary,
+                        unfocusedBorderColor = cardBorder,
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        cursorColor = IndigoPrimary
                     ),
                     singleLine = true
                 )
@@ -345,16 +352,16 @@ fun DashboardScreen(
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = CosmicNeonPurple,
+                            selectedContainerColor = IndigoPrimary,
                             selectedLabelColor = Color.White,
-                            containerColor = Color(0x251C0F45),
-                            labelColor = CosmicTextSecondary
+                            containerColor = cardBg,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = selectedCategory == category,
-                            borderColor = Color(0x25E9D5FF),
-                            selectedBorderColor = CosmicNeonPurple
+                            borderColor = cardBorder,
+                            selectedBorderColor = IndigoPrimary
                         ),
                         shape = RoundedCornerShape(20.dp),
                         modifier = Modifier.testTag("category_chip_${category.name.lowercase()}")
@@ -374,7 +381,7 @@ fun DashboardScreen(
                 Text(
                     text = "${selectedCategory.title} (${filteredTools.size})",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = CosmicTextPrimary
+                    color = MaterialTheme.colorScheme.onSurface
                 )
 
                 Spacer(modifier = Modifier.weight(1f))
@@ -382,8 +389,8 @@ fun DashboardScreen(
                 // Toggle layout button: List View vs Grid View
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = Color(0x281C0E45),
-                    border = BorderStroke(0.8.dp, Color(0x25E9D5FF))
+                    color = cardBg,
+                    border = BorderStroke(0.8.dp, cardBorder)
                 ) {
                     Row(
                         modifier = Modifier.padding(3.dp),
@@ -394,13 +401,13 @@ fun DashboardScreen(
                             modifier = Modifier
                                 .size(32.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (!isGridView) CosmicNeonPurple else Color.Transparent)
+                                .background(if (!isGridView) IndigoPrimary else Color.Transparent)
                                 .testTag("view_mode_list")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.ViewList,
                                 contentDescription = "List View",
-                                tint = if (!isGridView) Color.White else CosmicTextSecondary,
+                                tint = if (!isGridView) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -410,13 +417,13 @@ fun DashboardScreen(
                             modifier = Modifier
                                 .size(32.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (isGridView) CosmicNeonPurple else Color.Transparent)
+                                .background(if (isGridView) IndigoPrimary else Color.Transparent)
                                 .testTag("view_mode_grid")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.GridView,
                                 contentDescription = "Grid View",
-                                tint = if (isGridView) Color.White else CosmicTextSecondary,
+                                tint = if (isGridView) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -427,7 +434,11 @@ fun DashboardScreen(
 
         // Tools List / Grid
         if (isGridView) {
-            items(filteredTools.chunked(2)) { pair ->
+            items(
+                items = chunkedTools,
+                key = { pair -> pair.first().id },
+                contentType = { "tool_grid_row" }
+            ) { pair ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -450,7 +461,11 @@ fun DashboardScreen(
             }
         } else {
             // Full-width List layout where titles are 100% visible and never cut off
-            items(filteredTools) { tool ->
+            items(
+                items = filteredTools,
+                key = { it.id },
+                contentType = { "tool_card" }
+            ) { tool ->
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -499,7 +514,11 @@ fun DashboardScreen(
                 }
             }
 
-            items(recentFiles.take(5)) { entity ->
+            items(
+                items = recentTop5,
+                key = { it.id },
+                contentType = { "recent_row" }
+            ) { entity ->
                 RecentFileItemRow(
                     entity = entity,
                     onShare = {
@@ -534,6 +553,7 @@ fun RecentFileItemRow(
     onDelete: () -> Unit,
     onOpen: () -> Unit
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -542,10 +562,10 @@ fun RecentFileItemRow(
             .testTag("recent_file_${entity.id}"),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = Color(0x35190C3D)
+            containerColor = if (isDark) Color(0x35190C3D) else MaterialTheme.colorScheme.surface
         ),
-        border = BorderStroke(1.dp, Color(0x25E9D5FF)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        border = BorderStroke(1.dp, if (isDark) Color(0x25E9D5FF) else MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp)
     ) {
         Row(
             modifier = Modifier
@@ -589,18 +609,24 @@ fun RecentFileItemRow(
 
             Spacer(modifier = Modifier.width(12.dp))
 
+            val formattedSize = remember(entity.processedSizeBytes) {
+                FileUtils.formatFileSize(entity.processedSizeBytes)
+            }
+            val formattedTimestamp = remember(entity.timestamp) {
+                FileUtils.formatCompactDateTime(entity.timestamp)
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = entity.fileName,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    color = CosmicTextPrimary
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${entity.toolType} • ${FileUtils.formatFileSize(entity.processedSizeBytes)} • ${SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(entity.timestamp))}",
+                    text = "${entity.toolType} • $formattedSize • $formattedTimestamp",
                     style = MaterialTheme.typography.bodySmall,
-                    color = CosmicTextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp
                 )
             }

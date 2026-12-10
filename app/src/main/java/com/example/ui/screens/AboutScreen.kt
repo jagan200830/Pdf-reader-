@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -85,12 +86,13 @@ fun AboutScreen(
 
         // Hero branding card
         item {
+            val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0x35190C3D)),
-                border = BorderStroke(1.dp, Color(0x25E9D5FF)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                colors = CardDefaults.cardColors(containerColor = if (isDark) Color(0x35190C3D) else MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, if (isDark) Color(0x25E9D5FF) else MaterialTheme.colorScheme.outlineVariant),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -193,12 +195,13 @@ fun PillarCard(
     description: String,
     tint: Color
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0x35190C3D)),
-        border = BorderStroke(1.dp, Color(0x25E9D5FF)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        colors = CardDefaults.cardColors(containerColor = if (isDark) Color(0x35190C3D) else MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, if (isDark) Color(0x25E9D5FF) else MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp)
     ) {
         Row(
             modifier = Modifier

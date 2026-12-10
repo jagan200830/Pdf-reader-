@@ -82,9 +82,8 @@ import com.example.ui.theme.VioletSecondary
 import com.example.viewmodel.DocMasterViewModel
 import com.example.viewmodel.ScreenState
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+
+import androidx.compose.ui.graphics.luminance
 
 @Composable
 fun HistoryScreen(
@@ -94,6 +93,9 @@ fun HistoryScreen(
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardBg = if (isDark) Color(0x35190C3D) else MaterialTheme.colorScheme.surface
+    val cardBorder = if (isDark) Color(0x28E9D5FF) else MaterialTheme.colorScheme.outlineVariant
 
     val historyList by viewModel.recentFiles.collectAsState()
     var selectedFilter by remember { mutableStateOf("All") }
@@ -105,27 +107,29 @@ fun HistoryScreen(
     var renameInput by remember { mutableStateOf("") }
 
     // Filtering by both file name, file type/extension, and tool category
-    val filteredList = historyList.filter { entity ->
-        val matchesCategory = when (selectedFilter) {
-            "PDF" -> entity.fileType.equals("PDF", ignoreCase = true)
-            "Images" -> entity.fileType in listOf("JPG", "JPEG", "PNG", "WEBP")
-            "Office" -> entity.fileType in listOf("XLSX", "XLS", "CSV", "DOCX", "DOC", "PPTX", "PPT")
-            "Archives" -> entity.fileType.equals("ZIP", ignoreCase = true)
-            else -> true
-        }
-
+    val filteredList = remember(historyList, selectedFilter, searchQuery) {
         val cleanQuery = searchQuery.trim()
-        val matchesSearch = if (cleanQuery.isBlank()) {
-            true
-        } else {
-            val ext = entity.filePath.substringAfterLast(".", "")
-            entity.fileName.contains(cleanQuery, ignoreCase = true) ||
-            entity.fileType.contains(cleanQuery, ignoreCase = true) ||
-            ext.contains(cleanQuery, ignoreCase = true) ||
-            entity.toolType.contains(cleanQuery, ignoreCase = true)
-        }
+        historyList.filter { entity ->
+            val matchesCategory = when (selectedFilter) {
+                "PDF" -> entity.fileType.equals("PDF", ignoreCase = true)
+                "Images" -> entity.fileType in listOf("JPG", "JPEG", "PNG", "WEBP")
+                "Office" -> entity.fileType in listOf("XLSX", "XLS", "CSV", "DOCX", "DOC", "PPTX", "PPT")
+                "Archives" -> entity.fileType.equals("ZIP", ignoreCase = true)
+                else -> true
+            }
 
-        matchesCategory && matchesSearch
+            val matchesSearch = if (cleanQuery.isBlank()) {
+                true
+            } else {
+                val ext = entity.filePath.substringAfterLast(".", "")
+                entity.fileName.contains(cleanQuery, ignoreCase = true) ||
+                    entity.fileType.contains(cleanQuery, ignoreCase = true) ||
+                    ext.contains(cleanQuery, ignoreCase = true) ||
+                    entity.toolType.contains(cleanQuery, ignoreCase = true)
+            }
+
+            matchesCategory && matchesSearch
+        }
     }
 
     // Clear All Confirmation Dialog
@@ -271,8 +275,8 @@ fun HistoryScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(18.dp),
-                color = Color(0x351F104D),
-                border = BorderStroke(1.dp, Color(0x35E9D5FF))
+                color = cardBg,
+                border = BorderStroke(1.dp, cardBorder)
             ) {
                 OutlinedTextField(
                     value = searchQuery,
@@ -281,7 +285,7 @@ fun HistoryScreen(
                         Text(
                             "Filter by name or type (e.g. report, pdf, xlsx)...",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFA78BFA).copy(alpha = 0.8f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     },
                     modifier = Modifier
@@ -291,24 +295,24 @@ fun HistoryScreen(
                         Icon(
                             Icons.Default.Search,
                             contentDescription = "Search",
-                            tint = Color(0xFFA855F7)
+                            tint = IndigoPrimary
                         )
                     },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Clear, contentDescription = "Clear search", tint = Color(0xFFCBD5E1))
+                                Icon(Icons.Default.Clear, contentDescription = "Clear search", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent,
                         unfocusedContainerColor = Color.Transparent,
-                        focusedBorderColor = Color(0xFFA855F7),
+                        focusedBorderColor = IndigoPrimary,
                         unfocusedBorderColor = Color.Transparent,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        cursorColor = Color(0xFFA855F7)
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        cursorColor = IndigoPrimary
                     ),
                     shape = RoundedCornerShape(18.dp),
                     singleLine = true
@@ -328,16 +332,16 @@ fun HistoryScreen(
                         onClick = { selectedFilter = type },
                         label = { Text(type) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color(0xFFA855F7),
+                            selectedContainerColor = IndigoPrimary,
                             selectedLabelColor = Color.White,
-                            containerColor = Color(0x251C0F45),
-                            labelColor = Color(0xFFCBD5E1)
+                            containerColor = cardBg,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = selectedFilter == type,
-                            borderColor = Color(0x25E9D5FF),
-                            selectedBorderColor = Color(0xFFA855F7)
+                            borderColor = cardBorder,
+                            selectedBorderColor = IndigoPrimary
                         ),
                         shape = RoundedCornerShape(18.dp)
                     )
@@ -421,32 +425,45 @@ fun HistoryScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(filteredList, key = { it.id }) { entity ->
-                        val file = File(entity.filePath)
-                        val fileExists = file.exists()
-
-                        val iconVector = when (entity.fileType) {
-                            "PDF" -> Icons.Default.PictureAsPdf
-                            "JPG", "PNG", "WEBP", "JPEG" -> Icons.Default.Image
-                            "XLSX", "CSV", "XLS" -> Icons.Default.TableChart
-                            "ZIP" -> Icons.Default.Archive
-                            else -> Icons.Default.Description
+                    items(
+                        items = filteredList,
+                        key = { it.id },
+                        contentType = { "history_card" }
+                    ) { entity ->
+                        val file = remember(entity.filePath) { File(entity.filePath) }
+                        val formattedSize = remember(entity.processedSizeBytes) {
+                            FileUtils.formatFileSize(entity.processedSizeBytes)
+                        }
+                        val formattedDate = remember(entity.timestamp) {
+                            FileUtils.formatDateTime(entity.timestamp)
                         }
 
-                        val accentColor = when (entity.fileType) {
-                            "PDF" -> ColorPdf
-                            "JPG", "PNG", "WEBP", "JPEG" -> VioletSecondary
-                            "XLSX", "CSV", "XLS" -> ColorExcel
-                            "DOCX", "DOC" -> ColorWord
-                            "ZIP" -> IndigoPrimary
-                            else -> IndigoPrimary
+                        val iconVector = remember(entity.fileType) {
+                            when (entity.fileType) {
+                                "PDF" -> Icons.Default.PictureAsPdf
+                                "JPG", "PNG", "WEBP", "JPEG" -> Icons.Default.Image
+                                "XLSX", "CSV", "XLS" -> Icons.Default.TableChart
+                                "ZIP" -> Icons.Default.Archive
+                                else -> Icons.Default.Description
+                            }
+                        }
+
+                        val accentColor = remember(entity.fileType) {
+                            when (entity.fileType) {
+                                "PDF" -> ColorPdf
+                                "JPG", "PNG", "WEBP", "JPEG" -> VioletSecondary
+                                "XLSX", "CSV", "XLS" -> ColorExcel
+                                "DOCX", "DOC" -> ColorWord
+                                "ZIP" -> IndigoPrimary
+                                else -> IndigoPrimary
+                            }
                         }
 
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    if (fileExists) {
+                                    if (file.exists()) {
                                         onViewDocument(
                                             DocumentItem(
                                                 name = entity.fileName,
@@ -461,9 +478,9 @@ fun HistoryScreen(
                                     }
                                 },
                             shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0x35190C3D)),
-                            border = BorderStroke(1.dp, Color(0x25E9D5FF)),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                            colors = CardDefaults.cardColors(containerColor = cardBg),
+                            border = BorderStroke(1.dp, cardBorder),
+                            elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp)
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(
@@ -496,12 +513,12 @@ fun HistoryScreen(
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "${entity.toolType} • ${entity.fileType} • ${FileUtils.formatFileSize(entity.processedSizeBytes)}",
+                                            text = "${entity.toolType} • ${entity.fileType} • $formattedSize",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Text(
-                                            text = SimpleDateFormat("MMM d, yyyy • HH:mm", Locale.getDefault()).format(Date(entity.timestamp)),
+                                            text = formattedDate,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                             fontSize = 10.sp
@@ -547,7 +564,7 @@ fun HistoryScreen(
                                 ) {
                                     OutlinedButton(
                                         onClick = {
-                                            if (fileExists) {
+                                            if (file.exists()) {
                                                 val uri = FileUtils.saveFileToDownloads(context, file, entity.mimeType)
                                                 if (uri != null) {
                                                     Toast.makeText(context, "Saved to Downloads: ${file.name}", Toast.LENGTH_LONG).show()
@@ -569,7 +586,7 @@ fun HistoryScreen(
 
                                     OutlinedButton(
                                         onClick = {
-                                            if (fileExists) {
+                                            if (file.exists()) {
                                                 FileUtils.shareFile(context, file, entity.mimeType)
                                             } else {
                                                 Toast.makeText(context, "File is no longer cached", Toast.LENGTH_SHORT).show()
@@ -586,7 +603,7 @@ fun HistoryScreen(
 
                                     Button(
                                         onClick = {
-                                            if (fileExists) {
+                                            if (file.exists()) {
                                                 onViewDocument(
                                                     DocumentItem(
                                                         name = entity.fileName,
